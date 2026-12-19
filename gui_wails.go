@@ -23,10 +23,10 @@ import (
 	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:ui
@@ -101,7 +101,7 @@ func (ui *UI) RandomToken() (uiStatus, error) {
 	if err != nil {
 		return uiStatus{}, err
 	}
-	log.Printf("已生成新下载口令: %s", t)
+	log.Printf("已生成新下载口令: %s", maskToken(t))
 	return ui.a.Status(), nil
 }
 

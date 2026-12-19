@@ -13,11 +13,12 @@ package qc
 //     （训练时就是这么喂的），3×3 网格裁 224，每类取 9 块平均（部署口径，
 //     eval_real 实测真实照片误报 0~1.3%）。
 //
-// 为什么是子进程而不是 cgo：
-//   medreview 全线 CGO_ENABLED=0 纯静态（便携单文件的前提）。onnxruntime 的 Go
-//   绑定必须 cgo，把主程序染上 cgo 等于放弃这个前提。所以推理放在独立小工具
-//   qcai.exe（cgo 构建，随包内嵌释放），主程序只做 exec + JSON 解析：
-//   主程序零 cgo、AI 崩溃不牵连主进程、换模型不动主程序。
+// 为什么是子进程：
+//   medreview 全线 CGO_ENABLED=0 纯静态（便携单文件的前提）。AI 推理用纯 Go 的
+//   onnxruntime_purego（基于 purego 调 ORT C API，无需 cgo），但原生库崩溃无法在
+//   进程内隔离。所以主程序把自己以 -qcai-worker 再启动一次作为推理子进程，
+//   走 stdin/stdout 的 JSON 交互：主程序保持零 cgo、AI 崩溃不牵连主进程。
+//   注：早期版本用独立 cgo 工具 qcai.exe，现已废弃，模型与 ORT 库随包内嵌释放。
 //
 // 模型与阈值来源：私有仓库 qc-ml（cnn-20261107-173740，闸门 4/4 通过）。
 
@@ -35,6 +36,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,7 +57,7 @@ type AIOut struct {
 	Patches int      `json:"patches"` // 实际推理的块数（图太小会少于 9）
 }
 
-// AIDetector 外部推理器（qcai.exe）的封装。nil = 不可用，调用方判空。
+// AIDetector 推理子进程（-qcai-worker）的封装。nil = 不可用，调用方判空。
 //
 // qcai 以 **常驻进程 + stdin 管道** 方式运行：dll 只加载一次（约 1s），
 // 之后每张图只付解码 + 推理的时间。每张图重启进程会让 1000 张素材的 QC
@@ -69,8 +71,12 @@ type AIDetector struct {
 	// 每个进程各自加载一份 dll/模型（约 120MB 常驻），池大小与 QC 并发数一致。
 	pool chan *aiProc
 
-	mu     sync.Mutex
-	closed bool
+	// mu 序列化「归还进程」与「Close 排空池」：Close 置位 closed 后，
+	// 任何归还都会看到标志并 kill，绝不会在池里留下没人管的进程。
+	mu        sync.Mutex
+	closed    atomic.Bool
+	done      chan struct{}
+	closeOnce sync.Once
 
 	// modelHash 模型文件指纹：换模型必须让旧 QC 结果失效，否则新模型的分母配旧
 	// 模型的分数，语义是错的。由 VersionForAI 混进 qc_version。
@@ -124,7 +130,7 @@ func NewAIDetector(model, lib string, workers int) (*AIDetector, error) {
 		workers = 1
 	}
 	a := &AIDetector{model: model, lib: lib, modelHash: hash,
-		pool: make(chan *aiProc, workers)}
+		pool: make(chan *aiProc, workers), done: make(chan struct{})}
 	for i := 0; i < workers; i++ {
 		p, perr := a.start()
 		if perr != nil {
@@ -194,21 +200,33 @@ func (p *aiProc) kill() {
 	}
 }
 
+// put 归还一个健康进程。BUG-8：先查 closed（Close 后置位），关闭时直接 kill；
+// 池满也用 select+default 兜底，绝不阻塞在 <- 上（否则关闭时会永久卡住 worker）。
+func (a *AIDetector) put(p *aiProc) {
+	if p == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed.Load() {
+		p.kill()
+		return
+	}
+	select {
+	case a.pool <- p:
+	default:
+		p.kill() // 池满（并发收尾竞态）：多出来的直接关掉
+	}
+}
+
 // retire 处死坏进程并补一个新鲜的，保持池容量不缩水。
 func (a *AIDetector) retire(p *aiProc) {
 	p.kill()
-	a.mu.Lock()
-	closed := a.closed
-	a.mu.Unlock()
-	if closed {
+	if a.closed.Load() {
 		return
 	}
 	if np, err := a.start(); err == nil {
-		select {
-		case a.pool <- np:
-		default:
-			np.kill() // 池满（并发收尾竞态）：多出来的直接关掉
-		}
+		a.put(np)
 	}
 }
 
@@ -272,6 +290,8 @@ func (a *AIDetector) ScoreFile(path string) (AIScores, int, error) {
 	var p *aiProc
 	select {
 	case p = <-a.pool:
+	case <-a.done:
+		return AIScores{}, 0, fmt.Errorf("AI 检测器已关闭")
 	case <-time.After(30 * time.Second):
 		return AIScores{}, 0, fmt.Errorf("等待 AI 推理进程超时（池已满 30s）")
 	}
@@ -280,7 +300,7 @@ func (a *AIDetector) ScoreFile(path string) (AIScores, int, error) {
 		if bad {
 			a.retire(p)
 		} else {
-			a.pool <- p
+			a.put(p)
 		}
 	}()
 
@@ -318,20 +338,34 @@ func (a *AIDetector) ScoreFile(path string) (AIScores, int, error) {
 	}
 }
 
-// Close 关闭池里所有进程（进程退出前调用）。
+// Close 关闭池里所有进程（进程退出前调用）。可重复调用。
 func (a *AIDetector) Close() {
 	if a == nil {
 		return
 	}
+	if a.done != nil {
+		a.closeOnce.Do(func() { close(a.done) })
+	}
+	// 持 mu 排空：与 put() 互斥，确保置位之后归还的进程也被 kill，而不是留在池里。
 	a.mu.Lock()
-	a.closed = true
-	a.mu.Unlock()
+	a.closed.Store(true)
 	for {
 		select {
 		case p := <-a.pool:
 			p.kill()
 		default:
+			a.mu.Unlock()
 			return
 		}
 	}
+}
+
+// Close 释放 QCService 持有的 AI 进程池（实现放在 ai.go，便于访问同包的 ai 字段）。
+// 不把 ai 置 nil：退出时可能还有检测 goroutine 在收尾，置 nil 会引入竞态；
+// AIDetector.Close 已保证后续 ScoreFile 立即返回错误而不是卡 30s。
+func (s *QCService) Close() {
+	if s == nil || s.ai == nil {
+		return
+	}
+	s.ai.Close()
 }

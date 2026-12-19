@@ -75,7 +75,7 @@ func main() {
 	adminsFlag := flag.String("admin", "", "超管名单，逗号分隔（这些账号可在仪表盘里管理其他用户）")
 	adminUser := flag.String("admin-user", "", "启动时交互输入该账号的超管密码（不回显）；只保留这一个超管")
 	setupMode := flag.Bool("setup", false, "交互式配置超管（问数量→账号→密码），写入 users.json 后退出")
-	ephemeralAuth := flag.Bool("ephemeral", false, "超管凭据只在本次运行有效，正常退出时删除（start.bat/start.sh 默认开启）")
+	ephemeralAuth := flag.Bool("ephemeral", false, "超管凭据只在本次运行有效，正常退出时删除（默认关闭，需显式 -ephemeral 或 MEDREVIEW_EPHEMERAL=1）")
 	hashPass := flag.String("hash-pass", "", "只输出该密码的 bcrypt 哈希（写 -auth-file 用），然后退出；用 -hash-pass - 可从标准输入读，避免进 shell 历史")
 	vjobs := flag.Int("vjobs", 3, "视频预转码并发数，即预热时同时转几个视频")
 	encFlag := flag.String("enc", "", "视频转码编码：cpu=libx264 软编（默认）；nvenc/qsv/amf(仅Windows)=只用指定的这些（逗号分隔，如 nvenc,qsv）；auto=都比速度，快 20%+ 才换")
@@ -270,25 +270,25 @@ func main() {
 	}
 
 	cfg := appConfig{
-		root:       *root,
-		addr:       *addr,
-		dbPath:     *dbPath,
-		dbExplicit: dbExplicit,
-		cacheDir:   *cacheDir,
-		token:      *token,
-		openDL:     *openDL,
-		allowQueryToken: *allowQueryToken,
-		vjobs:      *vjobs,
-		qcHW:       qcHW,
-		qcAI:       *qcAI,
-		encHW:      encHW,
-		vres:       *vres,
-		ires:       *ires,
-		vkeep:      *vkeep,
-		autoOpen:   *autoOpen,
-		autoClose:  *autoClose,
-		logFile:    *logFile,
-		csvPath:    *csvPath,
+		root:             *root,
+		addr:             *addr,
+		dbPath:           *dbPath,
+		dbExplicit:       dbExplicit,
+		cacheDir:         *cacheDir,
+		token:            *token,
+		openDL:           *openDL,
+		allowQueryToken:  *allowQueryToken,
+		vjobs:            *vjobs,
+		qcHW:             qcHW,
+		qcAI:             *qcAI,
+		encHW:            encHW,
+		vres:             *vres,
+		ires:             *ires,
+		vkeep:            *vkeep,
+		autoOpen:         *autoOpen,
+		autoClose:        *autoClose,
+		logFile:          *logFile,
+		csvPath:          *csvPath,
 		apiOnly:          *apiOnly,
 		webRoot:          *webRoot,
 		corsOrigins:      splitList(*cors),
@@ -342,7 +342,7 @@ func main() {
 	// 只有显式传 -open 才会开浏览器（gui 版默认不开，本地窗口就是控制台）。
 	// 开过一次就置位，避免预热结束时再弹一次。
 	if *autoOpen {
-		a.openedBrowser = true
+		a.openedBrowser.Store(true)
 		// 默认打开审阅页（2026-09-25 用户定稿）：下载页从审阅页里切过去
 		openBrowser(a.Status().ReviewURL)
 	}
@@ -506,15 +506,26 @@ func randomToken() string {
 	return hex.EncodeToString(b)
 }
 
+// maskToken 日志里的下载口令掩码：保留前 4 位便于核对是哪一把，其余固定打码。
+// 完整口令只在控制台 banner 与 urls.txt 里给本机用户（设计意图），不进日志文件/环形缓冲。
+func maskToken(t string) string {
+	if len(t) <= 4 {
+		return strings.Repeat("*", len(t))
+	}
+	return t[:4] + "************"
+}
+
 // writeURLFile 写 urls.txt：前两行固定是 canonical 的本机地址（老版本就只有这两行），
 // 后面追加局域网地址，方便手机端直接复制。这个文件全项目只写不读，没有兼容负担。
+// F5-sec：下载页地址里带完整口令，文件权限必须收紧到 0600（含已存在文件的权限修正）。
 func writeURLFile(reviewURL, downloadURL string, lanLines []string) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n%s\n", reviewURL, downloadURL)
 	for _, l := range lanLines {
 		fmt.Fprintf(&b, "%s\n", l)
 	}
-	_ = os.WriteFile("urls.txt", []byte(b.String()), 0o644)
+	_ = os.WriteFile("urls.txt", []byte(b.String()), 0o600)
+	_ = os.Chmod("urls.txt", 0o600) // 旧版本用 0644 建过，覆盖写不会自动收紧权限
 }
 
 func displayPath(p string) string {

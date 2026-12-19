@@ -244,6 +244,11 @@ func (s *Store) MetaSet(k, v string) error { return metaSet(s.db, k, v) }
 //  2. **加读锁**：root 有 rootMu 保护（SetRoot 换目录时会有并发写），Root() 正确加了
 //     RLock，这里原来裸读 s.root，等于把已经修好的数据竞争又引了回来 ———
 //     这函数是全部文件读取的唯一入口。
+//
+//  3. **符号链接防御（2026-12）**：上面两步只是词法检查。素材根里若有人放了一个
+//     指向根外的符号链接（例如 link → C:\Windows），ServeFile / zip 会老老实实
+//     跟着读出去。所以再逐级 EvalSymlinks：只解析已存在的分量，任何一级解析后
+//     不在根目录内就拒绝（退化成 root，宁可读不到也不越界）。
 func (s *Store) absPath(rel string) string {
 	root := s.Root() // 带读锁
 	if root == "" {
@@ -255,10 +260,38 @@ func (s *Store) absPath(rel string) string {
 	}
 	p := filepath.Join(root, filepath.FromSlash(rel))
 	// p 必须在 root 之下。filepath.Rel 返回以 ".." 开头即表示已逃出。
-	if r, err := filepath.Rel(root, p); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+	if !pathWithin(root, p) {
 		return root
 	}
+
+	// 解析素材根本身；根目录不存在或被换成无法解析的东西时保守拒绝。
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return root
+	}
+	// 逐级往下检查已存在的分量。分量不存在就停止：更深的路径不可能有符号链接，
+	// 也保留"数据库里有记录但文件已删除"的正常 404 语义。
+	check := root
+	for _, seg := range strings.Split(filepath.FromSlash(rel), string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		check = filepath.Join(check, seg)
+		real, err := filepath.EvalSymlinks(check)
+		if err != nil {
+			break // 不存在/不可解析：后续无链接可查
+		}
+		if !pathWithin(rootReal, real) {
+			return root // 链接指到根外：拒绝
+		}
+	}
 	return p
+}
+
+// pathWithin 判断 p 是否落在 root 内（含 root 自身）。filepath.Rel 以 ".." 开头即越界。
+func pathWithin(root, p string) bool {
+	r, err := filepath.Rel(root, p)
+	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
 }
 
 // loadStats 一次性算出所有目录的自身计数与父子关系，再由调用方做递归汇总。
@@ -1260,4 +1293,3 @@ func (s *Store) QCStatsAll() (QCStat, error) {
 			&st.Blur, &st.Exposure, &st.Noise, &st.Shake)
 	return st, err
 }
-

@@ -3,16 +3,16 @@ package main
 import (
 	"bufio"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"io/fs"
-	"os"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -168,6 +168,68 @@ func TestAbsPathStaysInRoot(t *testing.T) {
 	// 正常路径仍要能用
 	if got := s.absPath("a/b.jpg"); got == "" || !strings.Contains(got, "b.jpg") {
 		t.Errorf("正常相对路径解析异常: %q", got)
+	}
+}
+
+// ---- 3b. 审阅 CSV 导出必须转义公式注入（F3）----
+//
+// reviewer 来自 X-User 请求头，rel 来自文件名；两者都能由请求方影响。
+// manifest.go / zip.go 都过了 csvSafe，唯独这里漏了 —— Excel 双击即触发公式。
+func TestReviewCSVEscapesFormulaInjection(t *testing.T) {
+	payload := `=cmd|' /C calc'!A0`
+	row := reviewCSVRow("=HYPERLINK(\"http://evil\")/x.jpg", 1, payload, 0)
+	if len(row) != 5 {
+		t.Fatalf("CSV 行列数应为 5，实际 %d", len(row))
+	}
+	if want := "'" + payload; row[3] != want {
+		t.Fatalf("reviewer 应被 csvSafe 转义为 %q，实际 %q", want, row[3])
+	}
+	if want := `'=HYPERLINK("http://evil")/x.jpg`; row[0] != want {
+		t.Fatalf("rel 应被 csvSafe 转义为 %q，实际 %q", want, row[0])
+	}
+	// 正常数据不能被加引号
+	normal := reviewCSVRow("2026春游/IMG_001.jpg", 2, "张三", 0)
+	if normal[0] != "2026春游/IMG_001.jpg" || normal[3] != "张三" || normal[2] != "不保留" {
+		t.Fatalf("正常字段被误转义: %#v", normal)
+	}
+}
+
+// ---- 3c. absPath 不能被符号链接带出素材根（F4）----
+func TestAbsPathRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("outside-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		// Windows 创建符号链接需要开发者模式/管理员权限；本机没有该权限时跳过。
+		// 不用 junction 代替：Go 的 EvalSymlinks 不解析 junction，测了也是假通过。
+		t.Skipf("本环境不支持创建符号链接，跳过: %v", err)
+	}
+	s := &Store{root: root} // absPath 只依赖 root/rootMu
+	got := s.absPath("escape" + string(filepath.Separator) + "secret.txt")
+	if got != root {
+		t.Fatalf("指向根外的符号链接应被拒绝（返回 root），实际 %q", got)
+	}
+	// 正常文件仍要能解析出来（不能因为防御把功能弄坏）
+	normal := filepath.Join(root, "normal.jpg")
+	if err := os.WriteFile(normal, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.absPath("normal.jpg"); got != normal {
+		t.Fatalf("正常文件路径应可用，实际 %q（期望 %q）", got, normal)
+	}
+}
+
+func TestPathWithinRoot(t *testing.T) {
+	root := t.TempDir()
+	if !pathWithin(root, filepath.Join(root, "a", "b.jpg")) || !pathWithin(root, root) {
+		t.Fatal("根内路径应判定为在内")
+	}
+	if pathWithin(root, filepath.Join(filepath.Dir(root), "outside", "secret.txt")) {
+		t.Fatal("根外路径应判定为越界")
 	}
 }
 

@@ -31,5 +31,6 @@ else
     done
 fi
 
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $TAGS -trimpath -ldflags "-s -w" -o "$OUT" .
+# 不用 -ldflags "-s -w"：本机火绒会隔离剥符号的 Go 二进制（如需精简可自行加）。
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $TAGS -trimpath -o "$OUT" .
 echo "built: $OUT  ($(du -h "$OUT" | cut -f1))"

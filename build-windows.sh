@@ -24,6 +24,7 @@ for f in tools/qcml/qc_quality.onnx tools/onnxruntime/win-x64/onnxruntime.dll; d
 done
 
 echo "[1/1] $OUT (pure Go, CGO_ENABLED=0)"
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$OUT" .
+# 不用 -ldflags "-s -w"：本机火绒会把剥符号的 Go 二进制判为疑似加壳并隔离。
+CGO_ENABLED=0 go build -trimpath -o "$OUT" .
 echo "      -> $(du -h "$OUT" | cut -f1)"
 echo "done"

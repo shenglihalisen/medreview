@@ -20,7 +20,8 @@ build() {
         echo "put the macOS ($a) ffmpeg and ffprobe there first (see README 2.4)"
         exit 1
     fi
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$a" go build -trimpath -ldflags "-s -w" -o "$out" .
+    # 不用 -ldflags "-s -w"：本机火绒会隔离剥符号的 Go 二进制（如需精简可自行加）。
+    CGO_ENABLED=0 GOOS=darwin GOARCH="$a" go build -trimpath -o "$out" .
     echo "built: $out ($(du -h "$out" | cut -f1))"
 }
 

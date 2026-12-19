@@ -1,5 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
+set "GPUQC=y"
 title 素材审阅系统
 rem 切换到本文件所在目录：数据库、缓存、日志均保存在这里
 cd /d "%~dp0"
@@ -65,7 +66,7 @@ echo.
 
 :check
 rem 目录要么留空（用上次的），要么必须真实存在且是文件夹（拖快捷方式/文件不行）
-if not "!ROOT!"=="" if not exist "!ROOT!" (
+if not "!ROOT!"=="" if not exist "!ROOT!\" (
   echo.
   echo [错误] 素材目录不存在或不是文件夹：!ROOT!
   echo 请把文件夹本身拖到本文件图标上，或检查路径后重新运行。

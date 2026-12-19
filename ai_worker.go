@@ -141,6 +141,9 @@ func aiOne(sess *ort.Session, path string) (string, error) {
 func aiScore(sess *ort.Session, im image.Image) (aiScores, int, error) {
 	crops := aiGridCrops(im, aiInputSize)
 	n := len(crops)
+	if n == 0 {
+		return aiScores{}, 0, fmt.Errorf("图片尺寸无效，无法裁块")
+	}
 	data := make([]float32, 0, n*3*aiInputSize*aiInputSize)
 	for _, c := range crops {
 		data = append(data, c...)
@@ -187,11 +190,23 @@ func aiScore(sess *ort.Session, im image.Image) (aiScores, int, error) {
 // 4K 图就是 16M 次 im.At() + 192MB 分配，实测 1.2 秒/张；而 9 个 224 块只用到
 // 45 万像素（2.8%）。现在直接在 9 个块里取像素，省掉全图铺平。
 func aiGridCrops(im image.Image, size int) []([]float32) {
+	// BUG-6：零/负尺寸图会让 f = size/min(w,h) 变成 +Inf，int(Inf) 再喂给
+	// image.NewRGBA 会触发巨量分配甚至 panic。入口直接挡掉。
+	if im == nil || size <= 0 {
+		return nil
+	}
 	b := im.Bounds()
 	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
 	if w < size || h < size {
 		f := float64(size) / float64(min(w, h))
 		nw, nh := int(float64(w)*f)+1, int(float64(h)*f)+1
+		// 溢出/异常尺寸兜底：绝不拿可疑尺寸去分配画布。
+		if nw <= 0 || nh <= 0 {
+			return nil
+		}
 		canvas := image.NewRGBA(image.Rect(0, 0, nw, nh))
 		for y := 0; y < nh; y++ {
 			sy := b.Min.Y + y*h/nh

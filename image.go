@@ -50,7 +50,11 @@ type ImageService struct {
 	ffmpeg    string
 	magick    string // ImageMagick 路径；用于 ffmpeg 解不开的格式（相机 RAW / HEIC / AVIF / JXL / PSD）
 
-	keyLocks sync.Map // cache key -> *sync.Mutex，同一张图的并发请求只转一次
+	// keyMu + keyLocks：同一张图的并发请求只转一次。
+	// 条目带引用计数：只有最后一个持有者离开时才从 map 删除，避免旧实现
+	// 「用完即 Delete」把别的 goroutine 刚拿到的新 mutex 删掉、导致同一图多锁并存。
+	keyMu    sync.Mutex
+	keyLocks map[string]*keyLockEntry
 
 	tmpSeq uint64 // 转码临时文件全局唯一序号，避免并发/重试复用同名 .part 互相踩
 
@@ -63,10 +67,46 @@ type ImageService struct {
 
 const imagePreviewDir = "iprev"
 
+// keyLockEntry 一张图的转码锁 + 正在等待/持有的请求数。
+type keyLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// acquireKey 取某张图的锁。refs++ 在锁 map 的全局 mutex 下完成，
+// 因此从这一刻起该条目不会被任何其他释放者删除。
+func (s *ImageService) acquireKey(k string) *keyLockEntry {
+	s.keyMu.Lock()
+	if s.keyLocks == nil {
+		s.keyLocks = make(map[string]*keyLockEntry)
+	}
+	e, ok := s.keyLocks[k]
+	if !ok {
+		e = &keyLockEntry{}
+		s.keyLocks[k] = e
+	}
+	e.refs++
+	s.keyMu.Unlock()
+	e.mu.Lock()
+	return e
+}
+
+// releaseKey 先解锁图片本身的锁，再递减引用；refs 归零才删除条目。
+func (s *ImageService) releaseKey(k string, e *keyLockEntry) {
+	e.mu.Unlock()
+	s.keyMu.Lock()
+	e.refs--
+	if e.refs <= 0 {
+		delete(s.keyLocks, k)
+	}
+	s.keyMu.Unlock()
+}
+
 // NewImageService 创建图片预览服务。只建目录，不碰缓存内容 ——
 // 清理统一走 PrepareCache（必须在端口占住之后调用，理由同视频那边的注释）。
 func NewImageService(store *Store, cacheDir string, shortSide int, hub *Hub) (*ImageService, error) {
-	s := &ImageService{store: store, dir: cacheDir, shortSide: shortSide, hub: hub}
+	s := &ImageService{store: store, dir: cacheDir, shortSide: shortSide, hub: hub,
+		keyLocks: make(map[string]*keyLockEntry)}
 	s.ffmpeg = findTool("ffmpeg")
 	s.magick = findTool("magick")
 	if shortSide <= 0 {
@@ -178,17 +218,10 @@ func (s *ImageService) preview(ctx context.Context, f *FileItem, logFail bool) (
 	}
 
 	// 同一张图并发请求时只让一个去转，其余的等它出结果再查缓存。
+	// BUG-4：用引用计数条目，避免"用完即删"把后来者刚拿到的新锁删掉。
 	k := s.key(f)
-	lockIface, _ := s.keyLocks.LoadOrStore(k, &sync.Mutex{})
-	lock := lockIface.(*sync.Mutex)
-	lock.Lock()
-	defer func() {
-		lock.Unlock()
-		// 用完就丢：否则每转一张图就常驻一个 mutex，长时间跑下来只增不减。
-		// 丢掉不影响正确性 —— 后来的请求会新建一把锁，而它拿锁后的第一件事
-		// 就是再查一次缓存（上面那条），此时产物已经在磁盘上了，直接命中。
-		s.keyLocks.Delete(k)
-	}()
+	lock := s.acquireKey(k)
+	defer s.releaseKey(k, lock)
 
 	// 拿到锁后再查一次缓存（排队等来的请求大概率直接命中）
 	if _, serr := os.Stat(out); serr == nil {

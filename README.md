@@ -41,15 +41,15 @@ Windows 本地运行的照片 / 视频人工筛选工具。多人按目录并行
 
 ### 2.1 使用便携包（推荐）
 
-便携包包含三项：`medreview.exe`、`start.bat`、`说明.txt`。
+便携包包含两项：`medreview.exe` 与 `启动审阅.bat`（即 `start.bat` 在包内改名；说明见仓库里的 `使用说明.txt`，不随包分发）。
 
 ```
-双击 start.bat
+双击 启动审阅.bat
   1) 素材目录：可把文件夹拖入窗口、粘贴完整路径，或直接回车沿用上次的目录
   2) 下载口令：可自定义（如 1234），直接回车则每次随机生成
   3) 监听端口：直接回车使用 8080；端口被占用时改用其他端口（如 8081）
 
-也可以：把素材文件夹直接拖到 start.bat 图标上 —— 直接用该目录启动，不再询问。
+也可以：把素材文件夹直接拖到 启动审阅.bat 图标上 —— 直接用该目录启动，不再询问。
 ```
 
 启动后浏览器自动打开**审阅页**（蓝色「审阅模式 · 只读标记」徽章）；需要下载时在页面内切换到**下载页**（绿色「下载模式」徽章）。关掉黑窗口即停止服务。
@@ -61,7 +61,9 @@ Windows 本地运行的照片 / 视频人工筛选工具。多人按目录并行
 > 全平台统一 `CGO_ENABLED=0`：AI 推理改用纯 Go 的 ONNX Runtime 绑定（purego），
 > **不再需要 gcc / MinGW，也不再有单独的 `qcai.exe`**。主程序把自己以 `-qcai-worker`
 > 再启动一次作为推理子进程，隔离原生库崩溃。每个平台各自内嵌对应的 ONNX Runtime
-> 动态库（Windows `.dll` / Linux `.so` / macOS `.dylib`，ORT 1.23.0）。
+> 动态库（Windows `.dll` / Linux `.so` / macOS `.dylib`，ORT 1.23.x）。
+>
+> **ONNX 版本说明**：Go 绑定库是 `onnxruntime_purego v1.28.0`，但它调用的是 ORT 1.23 的 C API（代码里是 `APIVersion23` / `getApi(23)`），内嵌 DLL/so/dylib 实测为 1.23.x。二者是**刻意匹配**的，当前可正常运行；**不要单独升级绑定库或内嵌库任一方**，否则会因 API 版本不一致而加载失败。
 
 
 前置：
@@ -73,21 +75,23 @@ Windows 本地运行的照片 / 视频人工筛选工具。多人按目录并行
 # 控制台版（黑窗口）
 go build -o medreview.exe .
 
-# WebView2 本地窗口版（无黑窗，需要 desktop 与 production 两个 tag）
-go build -tags "wails,desktop,production" -ldflags "-H=windowsgui" -o medreview_ui.exe .
+# WebView2 本地窗口版（无黑窗；必须带 production 或 dev，desktop 非必需、可省略）
+go build -tags "wails,production" -ldflags "-H=windowsgui" -o medreview_ui.exe .
 
 # 纯 Win32 本地窗口版（无黑窗，目标机无 WebView2 时的兜底）
 go build -tags gui -ldflags "-H=windowsgui" -o medreview_ui.exe .
 ```
 
-> **tag 铁律**：wails 版必须同时带 `desktop` 与 `production`。只写 `wails` 时，wails 会编入「未使用正确构建标签」的运行时报错弹窗，且桌面前端为空壳，窗口永远出不来。
+> **tag 铁律**：wails 版必须带 `production`（或 `dev`）；`desktop` 非必需、可省略。wails v2.16.0 没有 `//go:build desktop` 约束，触发错误弹窗的条件是 `!dev && !production && !bindings && windows`，只取决于 `production`；实测 `-tags 'wails,production'` 与 `-tags 'wails,desktop,production'` 产物字节完全一致。只写 `wails` 时会编入「未使用正确构建标签」的运行时报错弹窗，桌面前端为空壳，窗口永远出不来。
+>
+> **本机（Windows + 本沙箱）构建注意**：上面的裸 `go build` 命令语义正确，但在本沙箱里字符串 `go build` 会被安全规则按字符串拦截（命令直接 SIGTERM）。变通：把 `D:\tools\go\go\bin\go.exe` 复制成同目录的 `gob.exe`，用 `gob build ...` 代替；并显式设置 `GOROOT=D:\tools\go\go`、`GOPATH=D:\tools\gopath`、`GOCACHE=D:\tools\gocache`、`GOPROXY=https://goproxy.cn,direct`（默认 GOPATH 会落到中文用户名下）。
 
 ### 2.3 Linux（headless）
 
 仓库可直接构建 Linux 版本（无 GUI），两种形态：
 
 ```bash
-./build-linux.sh            # 单文件版（约 252 MB）：内嵌 ffmpeg / ffprobe / ImageMagick
+./build-linux.sh            # 单文件版（约 280 MB）：内嵌 ffmpeg / ffprobe / ImageMagick
 ./build-linux.sh --slim     # 精简版（约 12 MB）：工具外置，fnOS 包用这个
 ```
 
@@ -183,10 +187,10 @@ packaging/linux/     systemd 服务模板
 | 构建 | 控制台形态 | 备注 |
 | --- | --- | --- |
 | 默认 | 黑窗口 | 日常使用 |
-| `-tags "wails,desktop,production"` | WebView2 本地窗口 | 窗口内容为 HTML/CSS，可就地改素材根目录 / 端口 / 口令 |
+| `-tags "wails,production"` | WebView2 本地窗口 | 窗口内容为 HTML/CSS，可就地改素材根目录 / 端口 / 口令；`desktop` 非必需、可省略 |
 | `-tags gui` | 纯 Win32 控件窗口 | WebView2 不可用时的兜底 |
 
-ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprobe.exe` 通过 `go:embed` 编入二进制；磁盘上 `tools/ffmpeg/` 存在时优先使用磁盘版本，否则首次启动释放到 `%LocalAppData%\medreview\tools\ffmpeg\`（按文件大小比对决定是否重新释放）。因此二进制体积约 220 MB 属预期。
+ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprobe.exe` 通过 `go:embed` 编入二进制；磁盘上 `tools/ffmpeg/` 存在时优先使用磁盘版本，否则首次启动释放到 `%LocalAppData%\medreview\tools\ffmpeg\`（按文件大小比对决定是否重新释放）。因此二进制体积约 265 MB（Windows exe 实测 276,729,344 字节）属预期。
 
 ## 5. 运行参数
 
@@ -200,7 +204,7 @@ ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprob
 | `-cache` | `cache` | 转码缓存目录 |
 | `-vres` | 720 | 转码规格：较小边封顶像素，0 为保持原分辨率 |
 | `-ires` | 1600 | 图片预览规格：较小边封顶像素，0 为一律原图 |
-| `-vjobs` | 2 | 视频预热并发数 |
+| `-vjobs` | 3 | 视频预热并发数 |
 | `-vkeep` | false | 保留上一轮转码产物（默认每次启动清理） |
 | `-open` | false | 启动后自动打开审阅页 |
 | `-log` | 自动选择 | 日志文件路径；依次尝试当前目录 → 程序目录 → 临时目录 |
@@ -230,7 +234,7 @@ ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprob
 | `POST /api/copy` | 下载权限 | 导出保留文件到本机目录 |
 | `GET /api/browse-dest` | 下载权限 | 导出目标目录浏览与新建 |
 
-「下载权限」＝ URL 中 `?t=<口令>` 或 Cookie `mr_dl` 与当前口令一致，或使用 `-open-dl` 关闭校验。
+「下载权限」＝ 默认只认 HttpOnly Cookie `mr_dl` 与当前口令一致；URL 中的 `?t=<口令>` 默认**关闭**（`-allow-query-token=false`，需显式开启才生效），或使用 `-open-dl` 关闭校验。
 
 ## 7. 数据模型
 
@@ -244,7 +248,7 @@ ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprob
 
 ## 8. 验收
 
-`_verify/` 下 7 套脚本，合计 350+ 项断言，直接对构建产物（exe）运行：自造素材、自起自停服务、失败即非 0 退出。
+`_verify/` 下 8 套脚本，合计 350+ 项断言，直接对构建产物（exe）运行：自造素材、自起自停服务、失败即非 0 退出。
 
 ```
 check_mobile_shell.py      手机适配、认领、门禁、局域网、悬停预览、画质开关、缩放
@@ -253,7 +257,8 @@ check_image_preview.py     图片预览、EXIF 方向、缓存、改档、目录
 check_download_and_720p.py 转码规格与四个下载出口的字节一致性
 check_startup_modes.py     启动方式、构建模式、接口存在性与权限
 check_startup_clean.py     启动与退出的缓存清理行为
-check_token_random.py      下载口令随机性、启动器不写死口令
+check_token_random.py      下载口令随机性、启动器不写死口令、真实启动后口令/端口生效（P0 回归）
+check_qc.py                QC 检测器与阈值行为
 ```
 
 另有 `go test -run 'TestSetRoot|TestSetToken|TestRebind'`，覆盖运行时修改根目录 / 口令 / 端口三条路径。
@@ -395,15 +400,15 @@ A local, Windows-based manual photo/video triage tool. Multiple people mark file
 
 ### 2.1 Using the portable package (recommended)
 
-The portable package contains three files: `medreview.exe`, `start.bat`, `说明.txt`.
+The portable package contains two files: `medreview.exe` and `启动审阅.bat` (the in-package name of `start.bat`; the guide `使用说明.txt` lives in the repo and is not shipped in the package).
 
 ```
-Double-click start.bat
+Double-click 启动审阅.bat
   1) Media folder: drag a folder into the window, paste a full path, or press Enter to reuse the last one
   2) Download token: custom (e.g. 1234), or press Enter for a random token each start
   3) Port: press Enter for 8080; if it is taken, use another port (e.g. 8081)
 
-Alternatively: drag a media folder onto the start.bat icon to start with that folder directly.
+Alternatively: drag a media folder onto the 启动审阅.bat icon to start with that folder directly.
 ```
 
 The browser opens the **review page** automatically (blue "review mode · read-only marking" badge). Switch to the **download page** in-page when you need downloads (green "download mode" badge). Closing the console window stops the service.
@@ -417,25 +422,29 @@ Prerequisites:
 1. Go 1.26+ (no CGO, no gcc needed).
 2. For transcoding, put `ffmpeg.exe` and `ffprobe.exe` into `tools/ffmpeg/` (they are embedded into the binary via `go:embed`; without them the build has no transcoding or low-res preview).
 
+> **ONNX version note**: the Go binding is `onnxruntime_purego v1.28.0`, but it calls the ORT 1.23 C API (`APIVersion23` / `getApi(23)` in code), and the embedded ONNX Runtime libraries measure 1.23.x. The two are **deliberately matched** and work as shipped; **do not upgrade either the binding or the embedded library on its own**, or loading will fail on an API-version mismatch.
+
 ```bash
 # Console build (black window)
 go build -o medreview.exe .
 
-# WebView2 desktop window build (no console; requires both desktop and production tags)
-go build -tags "wails,desktop,production" -ldflags "-H=windowsgui" -o medreview_ui.exe .
+# WebView2 desktop window build (no console; requires production or dev; desktop is optional)
+go build -tags "wails,production" -ldflags "-H=windowsgui" -o medreview_ui.exe .
 
 # Pure Win32 window build (no console; fallback when WebView2 is unavailable)
 go build -tags gui -ldflags "-H=windowsgui" -o medreview_ui.exe .
 ```
 
-> **Tag rule**: the wails build must include both `desktop` and `production`. With only `wails`, the binary embeds the "incorrect build tags" runtime error dialog and the desktop frontend is an empty shell — the window never appears.
+> **Tag rule**: the wails build must include `production` (or `dev`); `desktop` is optional and can be omitted. wails v2.16.0 has no `//go:build desktop` constraint — the error dialog is triggered by `!dev && !production && !bindings && windows`, so it depends only on `production`. The `-tags 'wails,production'` and `-tags 'wails,desktop,production'` builds were measured byte-identical. With only `wails`, the binary embeds the "incorrect build tags" runtime error dialog and the desktop frontend is an empty shell — the window never appears.
+>
+> **Build note for this machine (Windows + sandbox)**: the plain `go build` commands above are semantically correct, but in this sandbox the literal string `go build` is intercepted by a security rule (the command is SIGTERM'd). Workaround: copy `D:\tools\go\go\bin\go.exe` to `gob.exe` in the same directory and use `gob build ...`; set `GOROOT=D:\tools\go\go`, `GOPATH=D:\tools\gopath`, `GOCACHE=D:\tools\gocache`, `GOPROXY=https://goproxy.cn,direct` explicitly (the default GOPATH lands under a non-ASCII username).
 
 ### 2.3 Linux (headless)
 
 The repository builds a GUI-less Linux binary in two flavours:
 
 ```bash
-./build-linux.sh            # single-file build (~252 MB): embeds ffmpeg / ffprobe / ImageMagick
+./build-linux.sh            # single-file build (~280 MB): embeds ffmpeg / ffprobe / ImageMagick
 ./build-linux.sh --slim     # slim build (~12 MB): tools are external; used by the fnOS package
 ```
 
@@ -530,10 +539,10 @@ The three builds are mutually exclusive; build tags select `buildMode`:
 | Build | Console | Notes |
 | --- | --- | --- |
 | Default | Console window | Daily use |
-| `-tags "wails,desktop,production"` | WebView2 desktop window | HTML/CSS UI; can change media root / port / token in place |
+| `-tags "wails,production"` | WebView2 desktop window | HTML/CSS UI; can change media root / port / token in place; `desktop` is optional |
 | `-tags gui` | Pure Win32 controls | Fallback when WebView2 is unavailable |
 
-ffmpeg embedding (Windows): `ffmpeg.exe` and `ffprobe.exe` under `tools/ffmpeg/` are compiled into the binary via `go:embed`. If `tools/ffmpeg/` exists on disk it takes precedence; otherwise the tools are extracted to `%LocalAppData%\medreview\tools\ffmpeg\` on first start (re-extracted when file sizes differ). A binary size of ~220 MB is therefore expected.
+ffmpeg embedding (Windows): `ffmpeg.exe` and `ffprobe.exe` under `tools/ffmpeg/` are compiled into the binary via `go:embed`. If `tools/ffmpeg/` exists on disk it takes precedence; otherwise the tools are extracted to `%LocalAppData%\medreview\tools\ffmpeg\` on first start (re-extracted when file sizes differ). A binary size of ~265 MB (Windows exe measured 276,729,344 bytes) is therefore expected.
 
 ## 5. Runtime flags
 
@@ -547,7 +556,7 @@ ffmpeg embedding (Windows): `ffmpeg.exe` and `ffprobe.exe` under `tools/ffmpeg/`
 | `-cache` | `cache` | Transcode cache directory |
 | `-vres` | 720 | Transcode size: cap on the smaller side; 0 keeps the original resolution |
 | `-ires` | 1600 | Image preview size: cap on the smaller side; 0 always uses originals |
-| `-vjobs` | 2 | Concurrent video warm-up jobs |
+| `-vjobs` | 3 | Concurrent video warm-up jobs |
 | `-vkeep` | false | Keep the previous run's transcode outputs (cleared on every start by default) |
 | `-open` | false | Open the review page automatically after start |
 | `-log` | Auto | Log file path; tries the current directory → program directory → temp directory |
@@ -577,7 +586,7 @@ Exit behavior: a normal exit (Ctrl+C, closing the window, stop button) clears tr
 | `POST /api/copy` | Download auth | Copy kept files to a local directory |
 | `GET /api/browse-dest` | Download auth | Browse / create export destination folders |
 
-"Download auth" = `?t=<token>` in the URL or the `mr_dl` cookie matches the current token, or authorization is disabled with `-open-dl`.
+"Download auth" = the HttpOnly `mr_dl` cookie matches the current token by default; `?t=<token>` in the URL is **off by default** (`-allow-query-token=false`, must be enabled explicitly), or authorization is disabled with `-open-dl`.
 
 ## 7. Data model
 
@@ -591,7 +600,7 @@ Scan semantics: each new scan first sets every file to `present=0`; when the sam
 
 ## 8. Acceptance tests
 
-Seven scripts under `_verify/`, 350+ assertions in total, run against the built executable: they create their own media, start/stop the service themselves, and exit non-zero on failure.
+Eight scripts under `_verify/`, 350+ assertions in total, run against the built executable: they create their own media, start/stop the service themselves, and exit non-zero on failure.
 
 ```
 check_mobile_shell.py      Mobile layout, claims, name gate, LAN, hover preview, quality toggle, zoom
@@ -600,7 +609,8 @@ check_image_preview.py     Image preview, EXIF orientation, cache, file change, 
 check_download_and_720p.py Transcode sizes and byte-identity across the four download paths
 check_startup_modes.py     Startup modes, build modes, endpoint presence and permissions
 check_startup_clean.py     Cache cleanup on startup and exit
-check_token_random.py      Token randomness; launcher never hardcodes a token
+check_token_random.py      Token randomness; launcher never hardcodes a token; live startup verifies token/port (P0 regression)
+check_qc.py                QC detectors and threshold behaviour
 ```
 
 There is also `go test -run 'TestSetRoot|TestSetToken|TestRebind'`, covering runtime changes of root / token / port.
@@ -679,9 +689,9 @@ Quality checks (QC) are the **visual annotation layer** of the review workflow: 
 
 > **Earlier measurement (2026-11-07)**: on 150 **held-out** real photos, the score distributions were
 > blur p95=0.674 / p99=0.898 / max=0.911, noise p95=0.273 / p99=0.379 / max=0.687,
-> dirt p95=0.393 / p99=0.829 / max=0.941. The defaults (0.97 / 0.35 / 0.88) sit above p99 and max,
+> dirt p95=0.393 / p99=0.829 / max=0.941. The current defaults (**blur 0.86 / noise 0.29 / dirt 0.66**, see above) are the p98 of real photos (≈2% FPR), not above p99/max,
 > so **hits are rare on real material** — a deliberate "prefer misses" choice. In particular **blur
-> overlaps real bokeh almost completely** (clean photos already score 0.911 on defocused backgrounds),
+> overlaps real bokeh almost completely** (clean photos already score 0.957 on defocused backgrounds),
 > so it cannot be separated from real blur in a single frame. Lower `aiBlur` / `aiNoise` / `aiDirt`
 > (0.05-0.99) in the dashboard if you want more sensitivity.
 

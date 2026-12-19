@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -37,28 +38,28 @@ type FormatDef struct {
 var mediaExt = map[string]FormatDef{
 	// ---- Tier 1：ffmpeg 已能解，零新增依赖 ----
 	// 图片
-	".jpg":  {kindImage, decFFmpeg, true}, ".jpeg": {kindImage, decFFmpeg, true},
-	".png":  {kindImage, decFFmpeg, true}, ".gif":  {kindImage, decFFmpeg, true},
-	".bmp":  {kindImage, decFFmpeg, true}, ".webp": {kindImage, decFFmpeg, true},
-	".tif":  {kindImage, decFFmpeg, true}, ".tiff": {kindImage, decFFmpeg, true},
-	".ico":  {kindImage, decFFmpeg, true},
-	".dds":  {kindImage, decFFmpeg, true}, ".tga":  {kindImage, decFFmpeg, true},
-	".ppm":  {kindImage, decFFmpeg, true}, ".pgm":  {kindImage, decFFmpeg, true},
-	".pbm":  {kindImage, decFFmpeg, true}, ".sgi":  {kindImage, decFFmpeg, true},
-	".pcx":  {kindImage, decFFmpeg, true}, ".xbm":  {kindImage, decFFmpeg, true},
-	".xpm":  {kindImage, decFFmpeg, true}, ".sun":  {kindImage, decFFmpeg, true},
-	".dpx":  {kindImage, decFFmpeg, true}, ".exr":  {kindImage, decFFmpeg, true},
+	".jpg": {kindImage, decFFmpeg, true}, ".jpeg": {kindImage, decFFmpeg, true},
+	".png": {kindImage, decFFmpeg, true}, ".gif": {kindImage, decFFmpeg, true},
+	".bmp": {kindImage, decFFmpeg, true}, ".webp": {kindImage, decFFmpeg, true},
+	".tif": {kindImage, decFFmpeg, true}, ".tiff": {kindImage, decFFmpeg, true},
+	".ico": {kindImage, decFFmpeg, true},
+	".dds": {kindImage, decFFmpeg, true}, ".tga": {kindImage, decFFmpeg, true},
+	".ppm": {kindImage, decFFmpeg, true}, ".pgm": {kindImage, decFFmpeg, true},
+	".pbm": {kindImage, decFFmpeg, true}, ".sgi": {kindImage, decFFmpeg, true},
+	".pcx": {kindImage, decFFmpeg, true}, ".xbm": {kindImage, decFFmpeg, true},
+	".xpm": {kindImage, decFFmpeg, true}, ".sun": {kindImage, decFFmpeg, true},
+	".dpx": {kindImage, decFFmpeg, true}, ".exr": {kindImage, decFFmpeg, true},
 	// 视频
-	".mp4":  {kindVideo, decFFmpeg, true}, ".mov": {kindVideo, decFFmpeg, true},
-	".avi":  {kindVideo, decFFmpeg, true}, ".mkv": {kindVideo, decFFmpeg, true},
+	".mp4": {kindVideo, decFFmpeg, true}, ".mov": {kindVideo, decFFmpeg, true},
+	".avi": {kindVideo, decFFmpeg, true}, ".mkv": {kindVideo, decFFmpeg, true},
 	".webm": {kindVideo, decFFmpeg, true}, ".m4v": {kindVideo, decFFmpeg, true},
-	".mpg":  {kindVideo, decFFmpeg, true}, ".mpeg": {kindVideo, decFFmpeg, true},
-	".ts":   {kindVideo, decFFmpeg, true}, ".flv": {kindVideo, decFFmpeg, true},
-	".mts":  {kindVideo, decFFmpeg, true}, ".m2ts": {kindVideo, decFFmpeg, true}, // AVCHD
-	".mxf":  {kindVideo, decFFmpeg, true}, ".vob": {kindVideo, decFFmpeg, true},
-	".wmv":  {kindVideo, decFFmpeg, true}, ".asf": {kindVideo, decFFmpeg, true},
-	".3gp":  {kindVideo, decFFmpeg, true}, ".ogv": {kindVideo, decFFmpeg, true},
-	".f4v":  {kindVideo, decFFmpeg, true}, ".m2v": {kindVideo, decFFmpeg, true},
+	".mpg": {kindVideo, decFFmpeg, true}, ".mpeg": {kindVideo, decFFmpeg, true},
+	".ts": {kindVideo, decFFmpeg, true}, ".flv": {kindVideo, decFFmpeg, true},
+	".mts": {kindVideo, decFFmpeg, true}, ".m2ts": {kindVideo, decFFmpeg, true}, // AVCHD
+	".mxf": {kindVideo, decFFmpeg, true}, ".vob": {kindVideo, decFFmpeg, true},
+	".wmv": {kindVideo, decFFmpeg, true}, ".asf": {kindVideo, decFFmpeg, true},
+	".3gp": {kindVideo, decFFmpeg, true}, ".ogv": {kindVideo, decFFmpeg, true},
+	".f4v": {kindVideo, decFFmpeg, true}, ".m2v": {kindVideo, decFFmpeg, true},
 
 	// ---- Tier 2：ffmpeg 解不开，走 ImageMagick ----
 	// 相机 RAW（各家厂商私有格式）
@@ -72,8 +73,8 @@ var mediaExt = map[string]FormatDef{
 	".dcr": {kindImage, decMagick, true}, ".rwz": {kindImage, decMagick, true},
 	// 新图片格式
 	".heic": {kindImage, decMagick, true}, ".heif": {kindImage, decMagick, true},
-	".avif": {kindImage, decMagick, true}, ".jxl":  {kindImage, decMagick, true},
-	".psd":  {kindImage, decMagick, true},
+	".avif": {kindImage, decMagick, true}, ".jxl": {kindImage, decMagick, true},
+	".psd": {kindImage, decMagick, true},
 }
 
 // formatOf 查格式注册表。不在表里返回 ok=false（扫描时该文件被忽略）。
@@ -107,6 +108,13 @@ type Scanner struct {
 	onFinish func()
 	// onChange 扫描进度每次变化时回调（装配时接 Dashboard.Mark(SecScan)）。
 	onChange func()
+
+	// runMu 把每一轮 run 串行化。Start 先 cancel 上一轮，然后**等 runMu 释放**
+	// 才启动新 goroutine —— 两轮扫描的 `UPDATE file SET present=0`、flush 事务、
+	// 末尾的 `DELETE FROM file WHERE present=0` / `DELETE FROM review` 绝不能交错，
+	// 否则覆盖式换目录会让文件记录与审阅标记永久丢失。
+	// runMu 由 run 所在的 goroutine 持有（defer Unlock），不进 sc.mu 的锁序。
+	runMu sync.Mutex
 }
 
 func NewScanner(db *sql.DB, hub *Hub) *Scanner {
@@ -138,7 +146,9 @@ func (sc *Scanner) set(p ScanProgress) {
 	}
 }
 
-// Start 在后台 goroutine 里扫描。重复调用会先取消上一次。
+// Start 在后台 goroutine 里扫描。重复调用会先取消上一次，**并等它真正退出**
+// 再启动新一轮（BUG-1）：只 cancel 不等待的话，两轮 run 会同时操作 file/review 表，
+// 连续换目录可致文件记录/审阅标记永久丢失。
 func (sc *Scanner) Start(root string) error {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -152,16 +162,26 @@ func (sc *Scanner) Start(root string) error {
 		return errNotDir
 	}
 
+	// 先通知旧轮次退出；不持有 sc.mu 等待，避免和 run 里的 set() 死锁。
 	sc.mu.Lock()
 	if sc.cancel != nil {
 		sc.cancel()
 	}
+	sc.mu.Unlock()
+
+	// 等旧 run 释放 runMu。旧轮次在 WalkDir 回调 / flush 分批处都检查 ctx.Err()，
+	// 收到 cancel 后会尽快退出；这期间本调用阻塞，换目录路径因此是串行的。
+	sc.runMu.Lock()
 	ctx, cancel := context.WithCancel(context.Background())
+	sc.mu.Lock()
 	sc.cancel = cancel
 	sc.root = abs
 	sc.mu.Unlock()
 
-	go sc.run(ctx, abs)
+	go func() {
+		defer sc.runMu.Unlock()
+		sc.run(ctx, abs)
+	}()
 	return nil
 }
 
@@ -191,6 +211,16 @@ func (sc *Scanner) run(ctx context.Context, root string) {
 	failed := func(err error) {
 		log.Printf("扫描失败: %v", err)
 		sc.set(ScanProgress{Running: false, Error: err.Error(), StartedAt: started.Unix(), EndedAt: time.Now().Unix(), RootPath: root})
+	}
+	cancelled := func() {
+		sc.set(ScanProgress{Running: false, Current: "已取消", StartedAt: started.Unix(), EndedAt: time.Now().Unix(), RootPath: root})
+	}
+
+	// 连续换目录时，新 Start 可能在本 goroutine 真正跑起来之前就 cancel 了 ctx。
+	// 此时不能碰任何库表，直接退出。
+	if ctx.Err() != nil {
+		cancelled()
+		return
 	}
 
 	if _, err := sc.db.Exec(`UPDATE file SET present=0`); err != nil {
@@ -240,6 +270,10 @@ func (sc *Scanner) run(ctx context.Context, root string) {
 		if len(batch) == 0 {
 			return nil
 		}
+		// 换目录已取消：不再开新事务，把本次批次留给下一轮重扫。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		tx, err := sc.db.Begin()
 		if err != nil {
 			return err
@@ -264,7 +298,16 @@ func (sc *Scanner) run(ctx context.Context, root string) {
 			tx.Rollback()
 			return err
 		}
-		for _, f := range batch {
+		for i, f := range batch {
+			// 大目录的 flush 可能持续较久，分批检查取消，让新的 Start 尽快拿到 runMu。
+			if i%256 == 0 {
+				if cerr := ctx.Err(); cerr != nil {
+					stmt.Close()
+					delStmt.Close()
+					tx.Rollback()
+					return cerr
+				}
+			}
 			if _, err := stmt.Exec(f.folderID, f.name, f.sortKey, f.relPath, f.ext, f.size, f.mtime, f.kind); err != nil {
 				stmt.Close()
 				delStmt.Close()
@@ -389,30 +432,47 @@ func (sc *Scanner) run(ctx context.Context, root string) {
 		return
 	}
 	if err := flush(); err != nil {
-		failed(err)
+		if ctx.Err() != nil {
+			cancelled()
+		} else {
+			failed(err)
+		}
 		return
 	}
 
-	// 清理这一轮没出现的文件和目录（含其审阅记录）
-	if _, err := sc.db.Exec(`DELETE FROM review WHERE file_id IN (SELECT id FROM file WHERE present=0)`); err != nil {
-		failed(err)
-		return
+	// 清理这一轮没出现的文件和目录（含其审阅记录）。
+	// 这几条都是破坏性操作，必须在整轮未被取消的前提下做 —— 一旦中途 cancel，
+	// 后续 Start 会重跑一轮完整扫描并接管这些清理，这里提前退出绝不会漏删/错删。
+	cleanup := []struct {
+		name string
+		exec func() error
+	}{
+		{"清理审阅记录", func() error {
+			_, err := sc.db.Exec(`DELETE FROM review WHERE file_id IN (SELECT id FROM file WHERE present=0)`)
+			return err
+		}},
+		{"清理消失文件", func() error {
+			_, err := sc.db.Exec(`DELETE FROM file WHERE present=0`)
+			return err
+		}},
+		{"清理失效认领", func() error {
+			_, err := sc.db.Exec(`DELETE FROM claim WHERE folder_id NOT IN (SELECT id FROM folder)`)
+			return err
+		}},
+		{"清理消失目录", func() error { return pruneFolders(sc.db, folderIDs) }},
+		{"记录完成时间", func() error {
+			return metaSet(sc.db, "scan_finished_at", time.Now().Format(time.RFC3339))
+		}},
 	}
-	if _, err := sc.db.Exec(`DELETE FROM file WHERE present=0`); err != nil {
-		failed(err)
-		return
-	}
-	if _, err := sc.db.Exec(`DELETE FROM claim WHERE folder_id NOT IN (SELECT id FROM folder)`); err != nil {
-		failed(err)
-		return
-	}
-	if err := pruneFolders(sc.db, folderIDs); err != nil {
-		failed(err)
-		return
-	}
-	if err := metaSet(sc.db, "scan_finished_at", time.Now().Format(time.RFC3339)); err != nil {
-		failed(err)
-		return
+	for _, step := range cleanup {
+		if ctx.Err() != nil {
+			cancelled()
+			return
+		}
+		if err := step.exec(); err != nil {
+			failed(fmt.Errorf("%s: %w", step.name, err))
+			return
+		}
 	}
 
 	sc.set(ScanProgress{Running: false, Files: fileCount, Folders: folderCount, Current: "完成",

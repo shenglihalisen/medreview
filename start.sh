@@ -22,7 +22,10 @@ read -r TOKEN
 
 printf '端口 / port（回车=8080）: '
 read -r PORT
-[ -z "$PORT" ] && PORT=8080
+# 端口必须是纯数字（对齐 start.bat）：混进别的字符就退回默认 8080。
+case "$PORT" in
+  ''|*[!0-9]*) PORT=8080 ;;
+esac
 
 printf '超管数量 / admin accounts（0=不启用登录，回车=0）: '
 read -r ADMINS
@@ -33,7 +36,7 @@ if [ "$ADMINS" != "0" ]; then
   "$BIN" -setup -db "$PWD/medreview.db"
 fi
 
-ARGS=(-root "$ROOT" -addr ":$PORT" -db "$PWD/medreview.db" -cache "$PWD/cache" -log "$PWD/medreview.log")
+ARGS=(-root "$ROOT" -addr ":$PORT" -db "$PWD/medreview.db" -cache "$PWD/cache" -log "$PWD/medreview.log" -open)
 [ -n "$TOKEN" ] && ARGS+=(-token "$TOKEN")
 
 exec "$BIN" "${ARGS[@]}"

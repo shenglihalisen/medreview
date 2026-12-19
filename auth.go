@@ -37,10 +37,15 @@ import (
 )
 
 const (
-	sessionCookie = "mr_sess"
-	sessionTTL    = 12 * time.Hour
-	loginMaxFail  = 5                // 15 分钟窗口内最多失败次数
-	loginWindow   = 15 * time.Minute //
+	sessionCookie  = "mr_sess"
+	sessionTTL     = 12 * time.Hour
+	loginMaxFail   = 5                // 15 分钟窗口内最多失败次数
+	loginWindow    = 15 * time.Minute //
+	maxFailKeys    = 10000            // fails map 容量上限：防攻击者用随机 IP 把内存撑爆
+	failSweepEvery = 256              // 每记录这么多次失败做一次全表过期清理（摊薄开销）
+	// trustedProxyEnv 允许不改代码就显式开启反代信任：逗号分隔的 CIDR / 单个 IP。
+	// 例：MEDREVIEW_TRUSTED_PROXIES=127.0.0.0/8,10.0.0.0/8
+	trustedProxyEnv = "MEDREVIEW_TRUSTED_PROXIES"
 )
 
 // authConfig 认证配置。Enabled=false 时整个认证层不生效（默认行为不变）。
@@ -53,13 +58,19 @@ type authConfig struct {
 	Secure     bool   // 只走 HTTPS 时置 true（Cookie 加 Secure）
 	UsersPath  string // -auth-file 的路径；非空才支持在网页里改密码（要写回）
 	Ephemeral  bool   // 临时凭据：正常退出时删除 users.json（下次启动重新配置）
+	// TrustedProxies 显式配置的可信反代 CIDR（也支持单个 IP）。
+	// 空 = 不信任任何代理头，X-Forwarded-For / X-Real-IP 一律忽略（安全默认）。
+	// 只有直连 IP 命中这里，才会解析转发头；可用 trustedProxyEnv 环境变量设置。
+	TrustedProxies []string
 }
 
 // authState 运行期状态：登录失败计数 + 审计文件句柄。
 type authState struct {
-	mu       sync.Mutex
-	usersMu  sync.Mutex // 保护 authCfg.Users 的读写（网页改密码会写）
-	fails    map[string]*failRec
+	mu      sync.Mutex
+	usersMu sync.Mutex // 保护 authCfg.Users 的读写（网页改密码会写）
+	fails   map[string]*failRec
+	failOps uint64 // 失败记录次数，用来摊薄全表清理
+	trusted []*net.IPNet
 	auditMu sync.Mutex
 	audit   *os.File
 }
@@ -69,9 +80,46 @@ type failRec struct {
 	first time.Time
 }
 
+// parseTrustedProxies 把 CIDR / 单个 IP 列表解析成可匹配的网段。
+// 非法条目直接忽略（宁可不信任，也不能因为写错一个 CIDR 就放行所有 XFF）。
+func parseTrustedProxies(entries []string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if _, n, err := net.ParseCIDR(e); err == nil {
+			out = append(out, n)
+			continue
+		}
+		if ip := net.ParseIP(e); ip != nil {
+			if v4 := ip.To4(); v4 != nil {
+				out = append(out, &net.IPNet{IP: v4, Mask: net.CIDRMask(32, 32)})
+			} else {
+				out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)})
+			}
+		}
+	}
+	return out
+}
+
+// ipTrusted 判断 ip 是否在可信代理网段内。
+func ipTrusted(ip net.IP, trusted []*net.IPNet) bool {
+	if ip == nil {
+		return false
+	}
+	for _, n := range trusted {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 // newAuthState 初始化认证状态，并打开审计文件（失败不致命，只打日志）。
 func newAuthState(cfg authConfig) *authState {
-	st := &authState{fails: map[string]*failRec{}}
+	st := &authState{fails: map[string]*failRec{}, trusted: parseTrustedProxies(cfg.TrustedProxies)}
 	if cfg.AuditPath != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.AuditPath), 0o755); err == nil {
 			if f, err := os.OpenFile(cfg.AuditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
@@ -91,7 +139,7 @@ func (st *authState) logAudit(r *http.Request, user, action, result string) {
 	}
 	rec := map[string]any{
 		"ts":     time.Now().Format(time.RFC3339),
-		"ip":     clientIP(r),
+		"ip":     st.clientIP(r),
 		"user":   user,
 		"action": action,
 		"result": result,
@@ -103,29 +151,48 @@ func (st *authState) logAudit(r *http.Request, user, action, result string) {
 	st.auditMu.Unlock()
 }
 
-// clientIP 取"真实"客户端 IP，用于登录限流与审计。
+// clientIP 取客户端 IP，用于登录限流与审计。
 //
-// 反代（nginx / caddy / 宝塔）后面，RemoteAddr 永远是 127.0.0.1 或网关地址。
-// 如果直接拿它当 key，**所有人会被算成同一个 IP**：一个人手滑输错 5 次，
-// 全公司一起被锁 15 分钟。所以当直连方本身是内网/本机（也就是"自己人"）时，
-// 采信它转发的 X-Forwarded-For 第一段 / X-Real-IP。
+// ⚠️ 2026-12 安全修正：旧逻辑只要 RemoteAddr 是 loopback/私网就采信 XFF 第一段。
+// 公网反代场景下 RemoteAddr 恒为 loopback，攻击者每次带一个随机 XFF 就拿到一个新
+// 限流键，loginMaxFail/loginWindow 形同虚设；而且以"是不是内网"当信任依据本身就不对
+// —— 同一局域网里的任何人都能伪造这两个头。
 //
-// 安全性：只有当连接来源是内网时才看这两个头。公网直连的客户端自己伪造
-// X-Forwarded-For 不会被采信 —— 否则攻击者每次换个假 IP 就能绕过限流。
-func clientIP(r *http.Request) string {
+// 新规则（显式可信代理）：
+//  1. 只有直连 IP 落在 st.trusted（配置来源：authConfig.TrustedProxies 或环境变量
+//     MEDREVIEW_TRUSTED_PROXIES，默认空）里，才解析 XFF / X-Real-IP；
+//  2. 解析 XFF 时**从右向左**跳过所有可信代理跳，取第一个不可信地址 —— 右边的跳
+//     是可信代理追加的，左边才可能是客户端（或上游不可信代理）留下的值；
+//  3. 任何其他情况一律用 RemoteAddr，请求头一个都不看。
+//
+// 语义取舍：默认不信任任何代理，反代部署需显式配置可信网段才能恢复"按真实客户端
+// IP 限流"；本机直连（无 XFF）的行为完全不变。
+func (st *authState) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if net.ParseIP(first) != nil {
-				return first
+	direct := net.ParseIP(strings.TrimSpace(host))
+	if st == nil || direct == nil || !ipTrusted(direct, st.trusted) {
+		return host
+	}
+	// 直连方是显式配置的可信反代：XFF 从右往左找第一个不可信地址。
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			ip := net.ParseIP(strings.TrimSpace(parts[i]))
+			if ip == nil {
+				continue // 畸形条目跳过，不影响后面的跳
+			}
+			if !ipTrusted(ip, st.trusted) {
+				return ip.String()
 			}
 		}
-		if rip := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(rip) != nil {
-			return rip
+	}
+	// X-Real-IP 只有单个地址，同样不能是可信代理自己。
+	if rip := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); rip != nil {
+		if !ipTrusted(rip, st.trusted) {
+			return rip.String()
 		}
 	}
 	return host
@@ -196,6 +263,55 @@ func (st *authState) allowLogin(ip string) bool {
 	return rec.n < loginMaxFail
 }
 
+// sweepExpiredLocked 清掉过期的失败记录。调用方必须持有 st.mu。
+//
+// 用"惰性清理"而不是后台 goroutine：失败记录只在登录路径产生，顺手清理即可，
+// 不需要额外生命周期管理，也就不需要在 app.Close 里再加停止钩子（app.go 由别的组改）。
+func (st *authState) sweepExpiredLocked(now time.Time) {
+	for k, rec := range st.fails {
+		if now.Sub(rec.first) > loginWindow {
+			delete(st.fails, k)
+		}
+	}
+}
+
+// sweepExpired 清掉所有过期记录，返回清理条数（测试/运维可直接调用）。
+func (st *authState) sweepExpired() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	before := len(st.fails)
+	st.sweepExpiredLocked(time.Now())
+	return before - len(st.fails)
+}
+
+// evictOldestLocked fails 达到容量上限时淘汰最早的一批，保证新 IP 仍能被限流跟踪。
+// 一次淘汰 maxFailKeys/10（至少 need 条），避免满载后每个请求都做全表排序。
+// 调用方必须持有 st.mu。
+func (st *authState) evictOldestLocked(need int) {
+	if need <= 0 || len(st.fails) < maxFailKeys {
+		return
+	}
+	type item struct {
+		key string
+		at  time.Time
+	}
+	all := make([]item, 0, len(st.fails))
+	for k, rec := range st.fails {
+		all = append(all, item{k, rec.first})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	n := maxFailKeys / 10
+	if n < need {
+		n = need
+	}
+	if n > len(all) {
+		n = len(all)
+	}
+	for _, it := range all[:n] {
+		delete(st.fails, it.key)
+	}
+}
+
 // noteLogin 记录一次登录结果。
 func (st *authState) noteLogin(ip string, ok bool) {
 	st.mu.Lock()
@@ -204,9 +320,18 @@ func (st *authState) noteLogin(ip string, ok bool) {
 		delete(st.fails, ip)
 		return
 	}
+	now := time.Now()
+	st.failOps++
+	// 定期 + 满载时清理，防止 fails map 随随机 IP 无限增长。
+	if st.failOps%failSweepEvery == 0 || len(st.fails) >= maxFailKeys {
+		st.sweepExpiredLocked(now)
+	}
 	rec, exists := st.fails[ip]
-	if !exists || time.Since(rec.first) > loginWindow {
-		st.fails[ip] = &failRec{n: 1, first: time.Now()}
+	if !exists || now.Sub(rec.first) > loginWindow {
+		if len(st.fails) >= maxFailKeys {
+			st.evictOldestLocked(1)
+		}
+		st.fails[ip] = &failRec{n: 1, first: now}
 		return
 	}
 	rec.n++
@@ -313,7 +438,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "认证未启用", http.StatusNotFound)
 		return
 	}
-	ip := clientIP(r)
+	ip := h.auth.clientIP(r)
 	if !h.auth.allowLogin(ip) {
 		h.auth.logAudit(r, "", "login", "rate-limited")
 		writeJSONStatus(w, http.StatusTooManyRequests, map[string]any{"error": "尝试过于频繁，请稍后再试"})
@@ -373,6 +498,13 @@ func (h *Handler) securityHeaders(w http.ResponseWriter, r *http.Request) {
 //	-session-key <hex>       Cookie 签名密钥；不填则每次启动随机（重启需重新登录）
 func loadAuthConfig(single, file, keyHex, audit, adminsFlag string, secure bool) (authConfig, error) {
 	cfg := authConfig{Users: map[string]string{}, Admins: map[string]bool{}, AuditPath: audit, Secure: secure, UsersPath: file}
+	// 显式可信代理：只能通过环境变量开启，默认空 = 一律不信转发头。
+	// 放在这里而不是 main.go，避免和并行修改启动参数的组冲突。
+	if env := os.Getenv(trustedProxyEnv); strings.TrimSpace(env) != "" {
+		for _, s := range strings.Split(env, ",") {
+			cfg.TrustedProxies = append(cfg.TrustedProxies, strings.TrimSpace(s))
+		}
+	}
 	if file != "" {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -611,13 +743,16 @@ func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 // validUserName 用户名白名单：1..32 个字符，不含控制字符与冒号（避免和 user:pass 混淆）。
+// 竖线 '|' 必须禁：会话 payload 是 user|exp|pw指纹，verifySession 用 SplitN("|",3)
+// 切三段。用户名里带 '|' 会多出一段，解析出来的指纹错位（或伪造出另一段），
+// 属于解析分隔符注入。新增会话分隔符时也要同步加到这里的禁用集合。
 func validUserName(n string) bool {
 	n = strings.TrimSpace(n)
 	if n == "" || len([]rune(n)) > 32 {
 		return false
 	}
 	for _, c := range n {
-		if c < 0x20 || c == ':' || c == '/' || c == '\\' {
+		if c < 0x20 || c == ':' || c == '/' || c == '\\' || c == '|' {
 			return false
 		}
 	}
@@ -661,7 +796,7 @@ func (h *Handler) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) 
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if !validUserName(req.Name) {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "用户名需 1-32 个字符，不能含冒号或斜杠"})
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "用户名需 1-32 个字符，不能含冒号、斜杠或竖线"})
 		return
 	}
 	if len([]rune(req.Password)) < 8 {

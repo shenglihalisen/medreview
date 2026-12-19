@@ -43,6 +43,19 @@ func reviewCSVMakePath(dbPath, want string) string {
 	return filepath.Join(dir, stem+"-review.csv")
 }
 
+// reviewCSVRow 组装一行审阅 CSV。
+//
+// ⚠️ reviewer 来自 X-User 请求头，rel 来自磁盘文件名，两者都可控；
+// sanitizeUser 只挡控制字符/长度，并不挡 '=' '+' '-' '@' 这些 Excel 公式引导符。
+// 导出文件会被人用 Excel 双击打开，因此这里和 manifest.go / zip.go 一样统一过 csvSafe。
+func reviewCSVRow(rel string, dec int, reviewer string, ts int64) []string {
+	when := ""
+	if ts > 0 {
+		when = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+	}
+	return []string{csvSafe(rel), strconv.Itoa(dec), decisionText(dec), csvSafe(reviewer), when}
+}
+
 // exportReviewCSV 把这轮的审阅标记落成 CSV。
 //
 // 为什么退出时要存这么一份：数据库是跟着窗口一起清掉的（见 wipeDB），
@@ -88,11 +101,7 @@ func exportReviewCSV(path string, db *sql.DB) {
 			log.Printf("导出审阅记录（跳过一行）: %v", err)
 			continue
 		}
-		when := ""
-		if ts > 0 {
-			when = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
-		}
-		if err := w.Write([]string{rel, strconv.Itoa(dec), decisionText(dec), reviewer, when}); err != nil {
+		if err := w.Write(reviewCSVRow(rel, dec, reviewer, ts)); err != nil {
 			log.Printf("导出审阅记录失败（不影响退出）: %v", err)
 			return
 		}

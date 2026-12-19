@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"medreview/qc"
@@ -33,7 +34,7 @@ type appConfig struct {
 	token      string // 下载口令，空 = 随机生成
 	tokenGiven bool   // 是否由用户显式指定（-token）。false = 随机生成的，
 	// 打印时要说明清楚，否则用户看到日志里那串 hex 会以为程序"编造"了口令。
-	openDL     bool   // 关闭下载口令校验
+	openDL          bool // 关闭下载口令校验
 	allowQueryToken bool // 允许 ?t=口令 鉴权（默认关，见 main.go 的 -allow-query-token）
 
 	// --- 前后端分离（2026-11-03）---
@@ -118,7 +119,7 @@ type app struct {
 
 	cleanupOnce sync.Once // 退出清缓存只做一次（defer Close / Ctrl+C / 停止按钮 多个入口）
 
-	openedBrowser bool // 启动阶段已经弹过浏览器就不要再弹第二次
+	openedBrowser atomic.Bool // 启动阶段已经弹过浏览器就不要再弹第二次（跨 goroutine 读写）
 }
 
 // newApp 打开数据库并建好全部服务。这里**不占端口** —— 占端口是 bind() 的事。
@@ -158,22 +159,24 @@ func newApp(cfg appConfig, logs *logRing, logPath string) (*app, error) {
 	a.h = &Handler{
 		store:   a.store,
 		scanner: a.scanner,
-		video:   a.videos,
-		images:  a.images,
-		qc:      a.qc,
-		hub:     a.hub,
-		dlToken: tok,
-		noToken: cfg.openDL,
-		allowQueryToken: cfg.allowQueryToken,
+		// BUG-2：本机窗口和 /api/scan 共用同一个换根入口，顺序与串行化只有一份。
+		setRoot:          a.SetRoot,
+		video:            a.videos,
+		images:           a.images,
+		qc:               a.qc,
+		hub:              a.hub,
+		dlToken:          tok,
+		noToken:          cfg.openDL,
+		allowQueryToken:  cfg.allowQueryToken,
 		apiOnly:          cfg.apiOnly,
 		webRoot:          cfg.webRoot,
 		corsOrigins:      cfg.corsOrigins,
 		corsLAN:          cfg.corsLAN,
 		adminToken:       cfg.adminToken,
 		allowRemoteAdmin: cfg.allowRemoteAdmin,
-		markerDBPath: cfg.dbPath,
-		logs:    logs,
-		logPath: logPath,
+		markerDBPath:     cfg.dbPath,
+		logs:             logs,
+		logPath:          logPath,
 		// 「有没有本地窗口」：gui / wails 版都有，console 版只有黑窗口
 		gui: buildMode != "console",
 	}
@@ -315,6 +318,15 @@ func (a *app) Close() {
 		a.warmCancel = nil
 	}
 	a.warmMu.Unlock()
+	// BUG-5：AI 进程池（3 个常驻 qcai worker，各约 120MB）必须显式关闭，
+	// 不能靠 stdin EOF 自然退出。svc 在同包的 qcmanager.go 里持有（不改那个文件），
+	// QCService.Close 的实现写在 qc/ai.go，这里只管调用。
+	if a.qc != nil {
+		a.qc.Cancel()
+		if a.qc.svc != nil {
+			a.qc.svc.Close()
+		}
+	}
 	// 仪表盘推送循环必须**先停**再关库：它的区块计算要查库，不先停就会在
 	// db.Close() 之后继续算，把 "sql: database is closed" 刷进日志 ——
 	// 看着像故障，其实是退出时正常收尾。
@@ -504,11 +516,14 @@ func (a *app) printBanner() {
 		// 双击 exe / 拖 exe 启动时**没传-token**，口令是随机生成的，
 		// 日志里那串 24 位 hex 用户没输入过，看着像"虚假的口令"。
 		// 这里明确区分「你指定的」与「随机生成的」，并告诉后者怎么改成自己指定。
+		// F5-sec：日志/环形缓冲里的口令打掩码；完整口令只直接写控制台（本机用户可见）。
+		// log.Printf 会同时进 stderr + medreview.log + /api/console 环形缓冲，不能带明文。
+		fmt.Fprintf(os.Stderr, "下载口令（完整，仅本机控制台）: %s\n", a.token)
 		if a.cfg.tokenGiven {
-			log.Printf("下载口令: %s", a.token)
+			log.Printf("下载口令: %s", maskToken(a.token))
 		} else {
-			log.Printf("下载口令: %s", a.token)
-			log.Println("  ↑ 这是**本次随机生成**的口令（你没输入过它）。")
+			log.Printf("下载口令: %s", maskToken(a.token))
+			log.Println("  （完整口令见上方控制台输出；这是**本次随机生成**的，你没输入过它。）")
 			log.Println("    想自己指定一个固定的，请改用随包的「启动审阅.bat」输入口令启动，")
 			log.Println("    或把文件夹拖到 bat 图标上；也可直接带参数启动：")
 			log.Println("      medreview.exe -root \"D:\\你的素材目录\" -token \"你的口令\"")
@@ -678,8 +693,8 @@ func (a *app) startWarmup() {
 			log.Printf("视频已全部就绪（共 %d 个，本次转码 %d 个）", st.Total, st.Done)
 		}
 		log.Println("==================================================")
-		if a.cfg.autoOpen && !a.openedBrowser && seq == 1 {
-			a.openedBrowser = true
+		if a.cfg.autoOpen && !a.openedBrowser.Load() && seq == 1 {
+			a.openedBrowser.Store(true)
 			a.urlMu.RLock()
 			u := a.reviewURL // 默认打开审阅页（用户定稿），下载页从页面里切
 			a.urlMu.RUnlock()
@@ -721,9 +736,24 @@ func (a *app) SetRoot(p string) error {
 	if st, serr := os.Stat(abs); serr != nil || !st.IsDir() {
 		return fmt.Errorf("不是有效目录: %s", abs)
 	}
+	// 换素材目录 = 换了另一批文件，旧转码缓存全部作废。
+	// 必须在 SetRoot / Start 之前做，且两条换根路径（本机窗口、/api/scan）共用本函数。
+	if old := a.store.Root(); old != "" && old != abs {
+		if a.videos != nil {
+			if perr := a.videos.Purge(); perr != nil {
+				log.Printf("清理转码缓存失败: %v", perr)
+			}
+		}
+		if a.images != nil {
+			if perr := a.images.Purge(); perr != nil {
+				log.Printf("清理图片预览缓存失败: %v", perr)
+			}
+		}
+	}
 	a.store.SetRoot(abs)
 	log.Printf("素材根目录已切换: %s", abs)
 	a.qc.Cancel() // 换目录：取消上一轮质量检测
+	// scanner.Start 内部会 cancel 并等旧轮次退出（BUG-1），这里排在最后。
 	if err := a.scanner.Start(abs); err != nil {
 		return err
 	}
@@ -746,7 +776,7 @@ func (a *app) SetToken(t string) error {
 	a.h.setToken(t)
 	a.computeURLsLocked()
 	a.publishURLsLocked()
-	log.Printf("下载口令已更换: %s", t)
+	log.Printf("下载口令已更换: %s", maskToken(t))
 	return nil
 }
 

@@ -26,6 +26,10 @@ import (
 type Handler struct {
 	store   *Store
 	scanner *Scanner
+	// setRoot 是换素材根目录的唯一串行入口（由 app 装配为 app.SetRoot）。
+	// 本地窗口和 /api/scan 都走它，保证 SetRoot/清缓存/扫描的顺序一致、互不交错。
+	// 测试里未装配时为 nil，handleScan 退回等效的内联流程。
+	setRoot func(string) error
 	video   *VideoService
 	images  *ImageService
 	qc      *QCManager
@@ -47,9 +51,9 @@ type Handler struct {
 	allowRemoteAdmin bool     // 允许远端管理操作
 
 	// --- 公网模式 ---
-	authCfg   authConfig
-	auth      *authState
-	loginUser string // 最近一次登录成功的用户名（仅日志/调试用）
+	authCfg      authConfig
+	auth         *authState
+	loginUser    string // 最近一次登录成功的用户名（仅日志/调试用）
 	markerDBPath string // 「已完成全部」引子定位用的 db 路径
 
 	// --- 网页控制台用（无黑窗版没有命令行窗口，地址/口令/日志只能在网页里看）---
@@ -94,7 +98,7 @@ type shareToken struct {
 
 // dlFailRecord 记录某个来源的口令失败次数与锁定截止时间。
 type dlFailRecord struct {
-	count    int
+	count       int
 	lockedUntil int64 // unix 毫秒；0 = 未锁定
 }
 
@@ -210,7 +214,7 @@ func (h *Handler) handleQCThresholdsGet(w http.ResponseWriter, r *http.Request) 
 // handleQCThresholdsSet 应用新的判定阈值：生效 + 存 meta + 按新阈值全量重跑。
 // 改的是**全局**检测行为，与「换素材目录」同级敏感 → 只允许本机（requireLoopback）。
 func (h *Handler) handleQCThresholdsSet(w http.ResponseWriter, r *http.Request) {
-	if !h.requireLoopback(w, r) {
+	if !h.requireOperator(w, r) {
 		return
 	}
 	if h.qc == nil {
@@ -350,8 +354,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /api/healthz", h.handleHealthz)
 	mux.HandleFunc("GET /api/export", h.handleExportList)
 	mux.HandleFunc("GET /api/qc-report", h.handleQCReport)
-	mux.HandleFunc("POST /api/copy", h.handleCopy)
-	mux.HandleFunc("GET /api/browse-dest", h.handleBrowseDest)
+	// F2-sec：导出到任意目录属于操作员权限。copy.go 归安全组维护，这里只在路由绑定处
+	// 加 requireOperator 包装，不改它的实现；普通登录用户即使有下载口令也不再能全盘导出。
+	mux.HandleFunc("POST /api/copy", h.operatorOnly(h.handleCopy))
+	mux.HandleFunc("GET /api/browse-dest", h.operatorOnly(h.handleBrowseDest))
 	// 控制台：gui 版（medreview_ui.exe）用**本地桌面窗口**（gui_walk.go 的 runGUI）显示
 	// 地址 / 口令 / 实时日志 / 停止服务，完全不依赖浏览器。所以这里不再有任何网页控制台
 	// 接口 —— /api/console、/api/open-log、/api/shutdown 已删除（它们等于把本地黑窗口里的
@@ -493,25 +499,59 @@ func isLoopback(r *http.Request) bool {
 	return host == "127.0.0.1" || host == "::1"
 }
 
-// requireLoopback 局域网请求统一拒绝，给出看得懂的中文提示。
+// adminTokenOK 远端管理口令比对（默认关，显式 -allow-remote-admin + -admin-token 才生效）。
+func (h *Handler) adminTokenOK(r *http.Request) bool {
+	if !h.allowRemoteAdmin || h.adminToken == "" {
+		return false
+	}
+	t := bearerToken(r)
+	return len(t) == len(h.adminToken) &&
+		subtle.ConstantTimeCompare([]byte(t), []byte(h.adminToken)) == 1
+}
+
+// requireLoopback 严格仅本机，或显式配置的远端管理口令。
+//
+// F2-sec：旧实现把「已登录」当成「授权运维者」直接放行，但系统有多账号分级 ——
+// 普通账号登录后同样能枚举全盘目录、改素材根。现在不再因"已登录"放行：
+// 远端要么带 -admin-token，要么走 requireOperator 的超管校验。
 func (h *Handler) requireLoopback(w http.ResponseWriter, r *http.Request) bool {
-	if isLoopback(r) {
+	if isLoopback(r) || h.adminTokenOK(r) {
 		return true
-	}
-	// 远端管理：默认关；开了且配了管理口令时，允许带 Bearer 的远端调用
-	// （前后端分离后，前端可能在另一台机器上，需要能选目录/重扫）。
-	// 公网模式：登录用户可以使用目录枚举/重扫（他本来就是被授权的运维者）
-	if h.authEnabled() && h.sessionUser(r) != "" {
-		return true
-	}
-	if h.allowRemoteAdmin && h.adminToken != "" {
-		if t := bearerToken(r); len(t) == len(h.adminToken) &&
-			subtle.ConstantTimeCompare([]byte(t), []byte(h.adminToken)) == 1 {
-			return true
-		}
 	}
 	http.Error(w, "选择素材目录 / 重新扫描是本机操作，请在运行服务的这台电脑上执行（或配置 -allow-remote-admin + -admin-token）", http.StatusForbidden)
 	return false
+}
+
+// requireOperator 保护「操作员」端点：换素材根、枚举本机目录、导出到任意目录等。
+//
+//   - 启用账号分级：必须是**超管**（普通登录用户不再自动获得这些权限），
+//     或显式配置的 -admin-token 远端管理口令；
+//   - 未启用认证（本机/局域网模式）：保持原行为 —— 本机直连或 -admin-token。
+//
+// 这样修复越权的同时不破坏本机无 auth 模式的正常使用。
+func (h *Handler) requireOperator(w http.ResponseWriter, r *http.Request) bool {
+	if h.authEnabled() {
+		if me := h.sessionUser(r); me != "" && h.isAdmin(me) {
+			return true
+		}
+		if h.adminTokenOK(r) {
+			return true
+		}
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "需要超管权限"})
+		return false
+	}
+	return h.requireLoopback(w, r)
+}
+
+// operatorOnly 把 requireOperator 包到另一个包的 handler 上（copy.go 归别人维护，
+// 这里只在路由绑定处加包装，不改它的实现）。
+func (h *Handler) operatorOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.requireOperator(w, r) {
+			return
+		}
+		next(w, r)
+	}
 }
 
 // canDownload 后端侧的下载权限校验：审阅页即使手动拼接口也会被拒。
@@ -667,10 +707,10 @@ const (
 	shareModeDay  = "day"  // 按天：N 天后失效
 
 	// 各模式的默认值与上限（防滥用 / 防止链接永不过期）
-	shareDefaultUses   = 10     // 不指定 mode 时退化为经典"10 次"行为（向后兼容）
-	shareMaxUses       = 1000   // 按次上限
-	shareMaxHour       = 24 * 30 // 按小时上限（30 天）
-	shareMaxDay        = 30     // 按天上限
+	shareDefaultUses    = 10                  // 不指定 mode 时退化为经典"10 次"行为（向后兼容）
+	shareMaxUses        = 1000                // 按次上限
+	shareMaxHour        = 24 * 30             // 按小时上限（30 天）
+	shareMaxDay         = 30                  // 按天上限
 	shareUseMaxLifetime = 30 * 24 * time.Hour // 按次模式的最长存活：一次都不用也会到点失效
 )
 
@@ -1013,7 +1053,7 @@ func loginThrottleKey(r *http.Request) string {
 }
 
 const (
-	dlFailMax    = 5              // 连续错 5 次就锁
+	dlFailMax    = 5                // 连续错 5 次就锁
 	dlLockWindow = 30 * time.Second // 锁 30 秒
 )
 
@@ -1099,7 +1139,7 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleScan(w http.ResponseWriter, r *http.Request) {
-	if !h.requireLoopback(w, r) {
+	if !h.requireOperator(w, r) {
 		return
 	}
 	var req struct {
@@ -1109,7 +1149,33 @@ func (h *Handler) handleScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "缺少 root", http.StatusBadRequest)
 		return
 	}
-	if err := h.scanner.Start(req.Root); err != nil {
+	abs, err := filepath.Abs(req.Root)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// BUG-2：先切根 + 清缓存，再启动扫描；并且和本地窗口的 SetRoot 走同一个入口。
+	if h.setRoot != nil {
+		err = h.setRoot(abs)
+	} else {
+		// 测试/未装配 app 时的等效内联流程（顺序与 app.SetRoot 一致）
+		old := h.store.Root()
+		if old != "" && old != abs {
+			if h.video != nil {
+				if perr := h.video.Purge(); perr != nil {
+					log.Printf("清理转码缓存失败: %v", perr)
+				}
+			}
+			if h.images != nil {
+				if perr := h.images.Purge(); perr != nil {
+					log.Printf("清理图片预览缓存失败: %v", perr)
+				}
+			}
+		}
+		h.store.SetRoot(abs)
+		err = h.scanner.Start(abs)
+	}
+	if err != nil {
 		if errors.Is(err, errNotDir) {
 			http.Error(w, "路径不是目录或不存在", http.StatusBadRequest)
 			return
@@ -1117,27 +1183,12 @@ func (h *Handler) handleScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	abs, _ := filepath.Abs(req.Root)
-	// 换素材目录 = 换了另一批文件，旧转码缓存全部作废
-	if old := h.store.Root(); old != "" && old != abs {
-		if h.video != nil {
-			if err := h.video.Purge(); err != nil {
-				log.Printf("清理转码缓存失败: %v", err)
-			}
-		}
-		if h.images != nil {
-			if err := h.images.Purge(); err != nil {
-				log.Printf("清理图片预览缓存失败: %v", err)
-			}
-		}
-	}
-	h.store.SetRoot(abs)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
 // handleBrowse 让页面在服务端侧挑选素材根目录（浏览器拿不到本机绝对路径）。
 func (h *Handler) handleBrowse(w http.ResponseWriter, r *http.Request) {
-	if !h.requireLoopback(w, r) {
+	if !h.requireOperator(w, r) {
 		return
 	}
 	p := r.URL.Query().Get("path")
@@ -1634,7 +1685,6 @@ func urlEscape(s string) string {
 
 // webFS 由 main.go 通过 go:embed 注入
 var webFS fs.FS
-
 
 // handleHealth 健康检查：前端（可能部署在另一台机器/另一个域名）用它探测后端。
 // **故意允许任意来源读取** —— 只返回版本号，不含素材、路径、口令等任何敏感信息；
