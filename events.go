@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -126,6 +127,17 @@ func (h *Hub) unsubscribe(id int) {
 	h.mu.Unlock()
 }
 
+// writeSSE 按 data 帧格式把若干片段写到 SSE 响应；任一段写入失败即返回 error，
+// 调用方据此退出订阅循环，避免客户端断开后还在空转。分片写保持既有协议不变。
+func writeSSE(w http.ResponseWriter, parts ...[]byte) error {
+	for _, p := range parts {
+		if _, err := w.Write(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -153,9 +165,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 	if first != nil {
-		w.Write([]byte("data: "))
-		w.Write(first)
-		w.Write([]byte("\n\n"))
+		if err := writeSSE(w, []byte("data: "), first, []byte("\n\n")); err != nil {
+			log.Printf("SSE 首帧写入失败，结束订阅: %v", err)
+			return
+		}
 		flusher.Flush()
 	}
 
@@ -180,12 +193,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case b := <-ch:
-			w.Write([]byte("data: "))
-			w.Write(b)
-			w.Write([]byte("\n\n"))
+			if err := writeSSE(w, []byte("data: "), b, []byte("\n\n")); err != nil {
+				log.Printf("SSE 事件写入失败，结束订阅: %v", err)
+				return
+			}
 			flusher.Flush()
 		case <-tick:
-			w.Write([]byte(": ping\n\n"))
+			if err := writeSSE(w, []byte(": ping\n\n")); err != nil {
+				log.Printf("SSE 心跳写入失败，结束订阅: %v", err)
+				return
+			}
 			flusher.Flush()
 		}
 	}

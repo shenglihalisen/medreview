@@ -58,8 +58,8 @@ type VideoService struct {
 	encMode   string // 已选中的编码器：""=libx264 软编；"nvenc"/"qsv"/"amf" 为硬件编码
 	encProbed bool
 
-	hub      *Hub
-	lastProc int64 // 节流：processed 事件广播至少相隔 1s
+	hub        *Hub
+	lastProc   int64 // 节流：processed 事件广播至少相隔 1s
 	lastChange int64 // 节流：onChange 回调至少相隔 1s（ffmpeg 进度回调非常密集）
 	// onChange 有转码进展时回调一次（装配时接 Dashboard.Mark）。
 	// 用回调而不是直接持有 *Dashboard，是为了让 VideoService 不依赖仪表盘层 ——
@@ -178,12 +178,12 @@ func (p transcodeProfile) targetSize(srcW, srcH int) (w, h int, need bool) {
 }
 
 type probeInfo struct {
-	ok    bool
+	ok     bool
 	codec  string // h264 / hevc / vp9 ...
 	acodec string // 音频编码（空 = 无音轨）；h264+pcm 这类"能解但浏览器放不了"要靠它挡
 	w, h   int    // 源分辨率，用来算 720p 的目标尺寸
-	dur   float64
-	err   string
+	dur    float64
+	err    string
 }
 
 type videoJob struct {
@@ -1028,8 +1028,14 @@ func (v *VideoService) WarmUp(ctx context.Context, conc int) {
 			break
 		}
 		f := files[i]
+		// 与 qcmanager 的并发阶段一致：抢信号量要响应 ctx，取消时直接退出，
+		// 别让本 goroutine 卡在阻塞发送上。Add 放到抢到之后，避免取消时留下未配对的计数。
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -1041,19 +1047,19 @@ func (v *VideoService) WarmUp(ctx context.Context, conc int) {
 				qmu.Lock()
 				broken++
 				qmu.Unlock()
-		case isBrowserPlayable(pi.codec, pi.acodec):
-			// 编码本来就浏览器可播 —— 这就是"不一定都要转码"，直接跳过
-			v.setJob(&f, "done", 100, "")
-		v.markProcessed(f.ID)
-			qmu.Lock()
-			skip++
+			case isBrowserPlayable(pi.codec, pi.acodec):
+				// 编码本来就浏览器可播 —— 这就是"不一定都要转码"，直接跳过
+				v.setJob(&f, "done", 100, "")
+				v.markProcessed(f.ID)
+				qmu.Lock()
+				skip++
 				qmu.Unlock()
 			default:
-			if st, err := os.Stat(v.outPath(&f)); err == nil && st.Size() > 0 {
-			v.setJob(&f, "done", 100, "")
-			v.markProcessed(f.ID)
-			qmu.Lock()
-				cached++
+				if st, err := os.Stat(v.outPath(&f)); err == nil && st.Size() > 0 {
+					v.setJob(&f, "done", 100, "")
+					v.markProcessed(f.ID)
+					qmu.Lock()
+					cached++
 					qmu.Unlock()
 					return
 				}
@@ -1124,9 +1130,9 @@ func (v *VideoService) WarmUp(ctx context.Context, conc int) {
 				if st, serr := os.Stat(v.outPath(&it.f)); serr == nil {
 					mb = float64(st.Size()) / 1048576
 				}
-			v.setJob(&it.f, "done", 100, "")
-			v.markProcessed(it.f.ID)
-			log.Printf("  转码完成: %s %dx%d → %s（%s, %.1f MB）",
+				v.setJob(&it.f, "done", 100, "")
+				v.markProcessed(it.f.ID)
+				log.Printf("  转码完成: %s %dx%d → %s（%s, %.1f MB）",
 					it.f.Name, it.pi.w, it.pi.h, dims, time.Since(t0).Round(time.Second), mb)
 				v.warmSet(func(w *WarmupState) { w.Done++ })
 			}

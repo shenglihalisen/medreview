@@ -241,7 +241,14 @@ func (sc *Scanner) run(ctx context.Context, root string) {
 				snap[rp] = fileSnap{size: s, mtime: m}
 			}
 		}
+		// rows.Next 提前终止可能是迭代错误；静默忽略会让指纹快照缺行，
+		// 后续 stale 比对就可能把旧审阅结论错配到新文件上。
+		iterErr := rows.Err()
 		rows.Close()
+		if iterErr != nil {
+			failed(fmt.Errorf("读取文件指纹快照失败: %w", iterErr))
+			return
+		}
 	}
 
 	if err := metaSet(sc.db, "root_path", root); err != nil {

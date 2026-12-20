@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -85,13 +86,16 @@ func (r *logRing) LastSeq() int64 {
 // 沿用 main.go 里 openBrowser 的那套候选顺序，并且**不能优先用 explorer** ——
 // 它会把路径里的特殊字符当通配符解析。
 func openPathWithShell(path string) {
-	// Linux/macOS：桌面自带 xdg-open / open；没有桌面环境时静默失败（日志仍在文件里）。
+	// Linux/macOS：桌面自带 xdg-open / open；没有桌面环境时记日志（不再静默忽略），
+	// 用户看不到弹窗但日志仍落文件。
 	if runtime.GOOS != "windows" {
 		opener := "open"
 		if runtime.GOOS == "linux" {
 			opener = "xdg-open"
 		}
-		_ = exec.Command(opener, path).Start()
+		if err := exec.Command(opener, path).Start(); err != nil {
+			log.Printf("用 %s 打开本地文件失败: %v", opener, err)
+		}
 		return
 	}
 	candidates := [][]string{

@@ -168,16 +168,15 @@ func (d *Dashboard) flush() {
 func (d *Dashboard) emit(name string) {
 	v, err := d.h.calcSection(name)
 	if err != nil {
-		// 一次算错不该让整个推送循环卡住，更不该把错误刷屏 —— 记一行，下轮靠新的
-		// Mark 事件重试。（不清 dirty，避免错误期间疯狂重算刷日志。）
+		// 一次算错不该让整个推送循环卡住 —— 记一行，保留 dirty 让下一个 tick 重试。
+		// takeDirty 只读取不清标记，只有 emit 成功路径才 delete；这里若 clearDirty，
+		// 一次性故障后该区块就再也不会更新，只能干等新事件 Mark。
 		log.Printf("[dashboard] 区块 %s 重算失败: %v", name, err)
-		d.clearDirty(name)
 		return
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		log.Printf("[dashboard] 区块 %s 序列化失败: %v", name, err)
-		d.clearDirty(name)
 		return
 	}
 	d.mu.Lock()

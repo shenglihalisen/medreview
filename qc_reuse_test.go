@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"medreview/qc"
@@ -186,5 +190,81 @@ func TestQCSourcePlainImageNeedsNoMagick(t *testing.T) {
 	}
 	if got != "" || owned {
 		t.Fatalf("ffmpeg 能解的格式不需要预处理，应返回 (\"\", false)，实际 (%q, %v)", got, owned)
+	}
+}
+
+// image.go 的并发预览去重：N 个 goroutine 同时请求同一张图，只应触发一次实际转码。
+//
+// 计数器用生产代码里的 s.tmpSeq —— transcode() 每发起一次转码就原子 +1
+// （image.go: atomic.AddUint64(&s.tmpSeq, 1)）。它天然就是"实际转码次数"的
+// 计数器，不需要替换 ffmpeg/magick，也不需要 mock。若 acquireKey 的引用计数
+// 去重失效（旧实现"用完即删"让后来者拿到第二把锁），这里会 >1。
+func TestImagePreviewConcurrentDedup(t *testing.T) {
+	if findTool("ffmpeg") == "" {
+		t.Skip("没装 ffmpeg，跳过并发预览去重测试（转码路径需要真实 ffmpeg）")
+	}
+	svc, st := newTestImageService(t, 8)
+
+	// 造一张比 shortSide=8 大的真实 JPEG，确保 preview 真的走到 transcode，
+	// 而不是"本来就够小"直接回退原图。
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 4), G: uint8(y * 4), B: 128, A: 255})
+		}
+	}
+	src := filepath.Join(st.Root(), "big.jpg")
+	fh, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(fh, img, nil); err != nil {
+		fh.Close()
+		t.Fatal(err)
+	}
+	fh.Close()
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &FileItem{ID: 1, RelPath: "big.jpg", Kind: kindImage, Size: info.Size(), MTime: 1}
+	want := svc.outPath(f)
+	if fileExists(want) {
+		t.Fatal("前置条件：此时不该有预览缓存")
+	}
+
+	const n = 16
+	type result struct {
+		path string
+		orig bool
+		err  error
+	}
+	start := make(chan struct{}) // 起跑线：让 N 个请求尽量同时进入
+	results := make(chan result, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			p, orig, err := svc.preview(context.Background(), f, false)
+			results <- result{p, orig, err}
+		}()
+	}
+	close(start)
+	for i := 0; i < n; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("并发预览失败: %v", r.err)
+		}
+		if r.orig {
+			t.Fatal("64x64 的图在 shortSide=8 下应转码，不该回退原图")
+		}
+		if r.path != want {
+			t.Fatalf("返回的预览路径不一致: got %q want %q", r.path, want)
+		}
+	}
+	if got := atomic.LoadUint64(&svc.tmpSeq); got != 1 {
+		t.Fatalf("并发 %d 次请求应只触发 1 次实际转码，实际 tmpSeq=%d（去重失效）", n, got)
+	}
+	if !fileExists(want) {
+		t.Fatal("去重后唯一的转码产物应落盘为预览缓存")
 	}
 }

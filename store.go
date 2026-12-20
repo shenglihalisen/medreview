@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"medreview/qc"
@@ -167,7 +168,9 @@ type Store struct {
 	// qcVerFn 返回当前生效的 qc_version。默认 = qc.QCVersion（行为同旧版）；
 	// 调阈值时由 app 装配处注入 qc.VersionFor(当前阈值)——落库 / HasQC / 报表
 	// 全部按它比对，阈值一改旧结果自动失配重跑，改回默认自动复用。
-	qcVerFn func() int
+	// 用 atomic.Pointer 存函数指针：装配期写一次，读却发生在所有请求 goroutine，
+	// 类型上必须是原子的（零值 Load 返回 nil，curQCVersion 回退默认值）。
+	qcVerFn atomic.Pointer[func() int]
 }
 
 type folderStat struct {
@@ -175,7 +178,9 @@ type folderStat struct {
 }
 
 func NewStore(db *sql.DB, root string) *Store {
-	return &Store{db: db, root: root, qcVerFn: func() int { return qc.QCVersion }}
+	s := &Store{db: db, root: root}
+	s.SetQCVersionFn(nil) // 默认 qc.QCVersion
+	return s
 }
 
 // SetQCVersionFn 注入"当前生效 qc_version"。传 nil 恢复默认（qc.QCVersion）。
@@ -183,16 +188,16 @@ func (s *Store) SetQCVersionFn(fn func() int) {
 	if fn == nil {
 		fn = func() int { return qc.QCVersion }
 	}
-	s.qcVerFn = fn
+	s.qcVerFn.Store(&fn)
 }
 
 // curQCVersion 当前生效版本。落库 / HasQC / 报表必须共用这一个口径，
 // 否则会出现"写的版本和比对的版本不一致"→ 永远重跑或永远不重跑。
 func (s *Store) curQCVersion() int {
-	if s.qcVerFn == nil {
-		return qc.QCVersion
+	if p := s.qcVerFn.Load(); p != nil {
+		return (*p)()
 	}
-	return s.qcVerFn()
+	return qc.QCVersion
 }
 
 func (s *Store) Root() string {

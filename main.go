@@ -524,8 +524,13 @@ func writeURLFile(reviewURL, downloadURL string, lanLines []string) {
 	for _, l := range lanLines {
 		fmt.Fprintf(&b, "%s\n", l)
 	}
-	_ = os.WriteFile("urls.txt", []byte(b.String()), 0o600)
-	_ = os.Chmod("urls.txt", 0o600) // 旧版本用 0644 建过，覆盖写不会自动收紧权限
+	if err := os.WriteFile("urls.txt", []byte(b.String()), 0o600); err != nil {
+		log.Printf("写 urls.txt 失败（不阻断启动，地址请查看控制台/日志）: %v", err)
+	}
+	// 旧版本用 0644 建过，覆盖写不会自动收紧权限。
+	if err := os.Chmod("urls.txt", 0o600); err != nil {
+		log.Printf("收紧 urls.txt 权限失败: %v", err)
+	}
 }
 
 func displayPath(p string) string {
