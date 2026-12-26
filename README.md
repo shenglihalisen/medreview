@@ -354,7 +354,7 @@ check_qc.py                QC 检测器与阈值行为
 
 ## 许可证
 
-AGPL-3.0（GNU Affero General Public License v3.0），见 [LICENSE](./LICENSE)。
+GPLNC-1.0（GPL-3.0 + No-Claude，不向 Anthropic/Claude 授权），见 [LICENSE](./LICENSE)。
 
 第三方组件：
 - `ffmpeg` / `ffprobe`（[FFmpeg](https://ffmpeg.org/)）：构建时通过 `go:embed` 打包，依其自身许可证发布，本项目不随仓库分发，需自行准备。
@@ -711,7 +711,7 @@ Quality checks (QC) are the **visual annotation layer** of the review workflow: 
 
 ## License
 
-AGPL-3.0 (GNU Affero General Public License v3.0). See [LICENSE](./LICENSE).
+GPLNC-1.0 (GPL-3.0 + No-Claude; no rights granted to Anthropic/Claude). See [LICENSE](./LICENSE).
 
 Third-party components:
 - `ffmpeg` / `ffprobe` ([FFmpeg](https://ffmpeg.org/)): embedded at build time via `go:embed`, distributed under their own licenses, **not** shipped with this repository — provide them yourself.
