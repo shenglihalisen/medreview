@@ -1,0 +1,32 @@
+[
+  {
+    "stepTitle": "修改配置",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_media_root",
+        "label": "素材根目录（留空 = 保持不变）"
+      },
+      {
+        "type": "text",
+        "field": "wizard_port",
+        "label": "访问端口（留空 = 保持不变，1024-65535）"
+      },
+      {
+        "type": "password",
+        "field": "wizard_token",
+        "label": "下载口令（留空 = 保持不变）"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_gpu",
+        "label": "显卡加速（有可用显卡时更快，失败自动回退 CPU）",
+        "initValue": "false"
+      },
+      {
+        "type": "tips",
+        "helpText": "保存后会立即重启应用；改端口后请用新端口的地址打开（桌面图标会自动更新）。"
+      }
+    ]
+  }
+]

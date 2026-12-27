@@ -4,7 +4,7 @@
 #   ./build-linux.sh            fat single-file build:
 #                               embeds ffmpeg/ffprobe + ImageMagick; the binary runs
 #                               anywhere (first run extracts tools to ~/.cache/medreview)
-#   ./build-linux.sh --slim     slim build (~12 MB): tools are external
+#   ./build-linux.sh --slim     slim build (~45 MB, includes ONNX Runtime): tools are external
 #                               (tools/ffmpeg/, tools/imagemagick/, or PATH) - fnOS package uses this
 #
 # Usage: ./build-linux.sh [--slim] [output-path]
@@ -12,8 +12,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 SLIM=0
-if [ "${1:-}" = "--slim" ]; then SLIM=1; shift; fi
-OUT="${1:-dist/medreview-linux-amd64}"
+DEFAULT_OUT="dist/medreview-linux-amd64"
+if [ "${1:-}" = "--slim" ]; then
+    SLIM=1
+    DEFAULT_OUT="dist/medreview-linux-amd64-slim"
+    shift
+fi
+OUT="${1:-$DEFAULT_OUT}"
 mkdir -p "$(dirname "$OUT")"
 
 TAGS=""

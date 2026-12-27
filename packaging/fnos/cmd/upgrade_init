@@ -1,0 +1,4 @@
+#!/bin/bash
+# 升级前：先停旧进程
+bash "$(dirname "$0")/main" stop
+exit 0

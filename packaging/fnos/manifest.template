@@ -1,0 +1,17 @@
+appname               = local.medreview
+version               = 1.5.0
+display_name          = medreview 素材审阅
+desc                  = 局域网素材审阅：浏览/标记/打包下载，QC 质量检测、审阅进度、手机端滑动审阅。
+arch                  = x86_64
+platform              = x86
+source                = thirdparty
+maintainer            = 小蛋糕
+maintainer_url        = https://github.com/shenglihalisen/medreview
+distributor           = 小蛋糕
+os_min_version        = 1.0.0
+service_port          = 8080
+checkport             = false
+ctl_stop              = true
+desktop_uidir         = ui
+desktop_applaunchname = local.medreview.Application
+changelog             = v1.5.0：AI 检测扩展到 Linux / macOS / fnOS；去掉 cgo 与独立 qcai.exe，全平台 CGO_ENABLED=0 单文件。

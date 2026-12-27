@@ -1,0 +1,46 @@
+#!/bin/bash
+# 安装后：把向导值写入应用配置，改写桌面入口端口，并补齐可执行位
+set -u
+CONF="${TRIM_PKGETC}/app.conf"
+mkdir -p "${TRIM_PKGETC}" "${TRIM_PKGVAR}"
+
+PORT="${wizard_port:-8080}"
+case "$PORT" in ''|*[!0-9]*) PORT=8080 ;; esac
+if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then PORT=8080; fi
+
+# 超管：填了密码就生成 users.json（bcrypt 哈希由程序自己算，脚本里不碰明文）
+AUTH_FILE=""
+ADMIN_USER="${wizard_admin_user:-}"
+ADMIN_PASS="${wizard_admin_pass:-}"
+[ -z "$ADMIN_USER" ] && ADMIN_USER="admin"
+if [ -n "$ADMIN_PASS" ]; then
+    if [ "${#ADMIN_PASS}" -ge 8 ]; then
+        HASH=$(printf '%s' "$ADMIN_PASS" | "${TRIM_APPDEST}/medreview" -hash-pass - 2>/dev/null)
+        if [ -n "$HASH" ]; then
+            AUTH_FILE="${TRIM_PKGETC}/users.json"
+            printf '{\n  "users": {\n    "%s": "%s"\n  },\n  "admins": ["%s"]\n}\n' \
+                "$ADMIN_USER" "$HASH" "$ADMIN_USER" > "$AUTH_FILE"
+            chmod 600 "$AUTH_FILE" 2>/dev/null
+        fi
+    fi
+fi
+
+{
+    echo "MEDIA_ROOT=\"${wizard_media_root:-}\""
+    echo "DL_TOKEN=\"${wizard_token:-}\""
+    echo "GPU_ACCEL=\"${wizard_gpu:-false}\""
+    echo "PORT=\"${PORT}\""
+    echo "AUTH_FILE=\"${AUTH_FILE}\""
+} > "${CONF}"
+chmod 0644 "${CONF}" 2>/dev/null
+
+UI_CFG="${TRIM_APPDEST}/ui/config"
+if [ -f "${UI_CFG}" ]; then
+    sed -i "s/\"port\"[[:space:]]*:[[:space:]]*\"[0-9]*\"/\"port\": \"${PORT}\"/" "${UI_CFG}" 2>/dev/null
+fi
+
+chmod +x "${TRIM_APPDEST}/medreview" 2>/dev/null
+chmod +x "${TRIM_APPDEST}/tools/ffmpeg/ffmpeg" 2>/dev/null
+chmod +x "${TRIM_APPDEST}/tools/ffmpeg/ffprobe" 2>/dev/null
+chmod +x "$(dirname "$0")/"* 2>/dev/null
+exit 0

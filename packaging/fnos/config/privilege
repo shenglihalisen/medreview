@@ -1,0 +1,9 @@
+{
+    "defaults":
+    {
+        "run-as": "package"
+    },
+    "username": "medreview",
+    "groupname": "medreview",
+    "join-groups": ["video", "render"]
+}

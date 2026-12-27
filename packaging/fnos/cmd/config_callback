@@ -1,0 +1,46 @@
+#!/bin/bash
+# 设置页保存后：合并非空值 → 写配置 → 改写入口端口 → 重启
+set -u
+CONF="${TRIM_PKGETC}/app.conf"
+MEDIA_ROOT=""
+DL_TOKEN=""
+GPU_ACCEL="false"
+PORT=""
+AUTH_FILE=""
+if [ -r "${CONF}" ]; then
+    . "${CONF}"
+fi
+[ -n "${wizard_media_root:-}" ] && MEDIA_ROOT="${wizard_media_root}"
+[ -n "${wizard_token:-}" ] && DL_TOKEN="${wizard_token}"
+[ -n "${wizard_gpu:-}" ] && GPU_ACCEL="${wizard_gpu}"
+
+NEWP="${wizard_port:-}"
+if [ -n "${NEWP}" ]; then
+    case "$NEWP" in *[!0-9]*) NEWP="" ;; esac
+    if [ -n "${NEWP}" ]; then
+        if [ "$NEWP" -lt 1024 ] || [ "$NEWP" -gt 65535 ]; then
+            NEWP=""
+        else
+            PORT="${NEWP}"
+        fi
+    fi
+fi
+[ -z "${PORT}" ] && PORT="${TRIM_SERVICE_PORT:-8080}"
+
+{
+    echo "MEDIA_ROOT=\"${MEDIA_ROOT}\""
+    echo "DL_TOKEN=\"${DL_TOKEN}\""
+    echo "GPU_ACCEL=\"${GPU_ACCEL}\""
+    echo "PORT=\"${PORT}\""
+    echo "AUTH_FILE=\"${AUTH_FILE}\""
+} > "${CONF}"
+chmod 0644 "${CONF}" 2>/dev/null
+
+UI_CFG="${TRIM_APPDEST}/ui/config"
+if [ -f "${UI_CFG}" ] && [ -n "${NEWP}" ]; then
+    sed -i "s/\"port\"[[:space:]]*:[[:space:]]*\"[0-9]*\"/\"port\": \"${PORT}\"/" "${UI_CFG}" 2>/dev/null
+fi
+
+bash "$(dirname "$0")/main" stop
+bash "$(dirname "$0")/main" start
+exit 0

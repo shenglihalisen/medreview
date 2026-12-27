@@ -1,0 +1,79 @@
+[
+  {
+    "stepTitle": "素材与访问",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_media_root",
+        "label": "素材根目录",
+        "initValue": "/vol1/1000",
+        "rules": [
+          {
+            "required": true,
+            "message": "请填写素材根目录路径"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "安装后请到「应用设置 → 授权目录」把这个目录授权给本应用，否则读不到素材。之后也可以在设置页修改。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_port",
+        "label": "访问端口（1024-65535，默认 8080）",
+        "initValue": "8080",
+        "rules": [
+          {
+            "required": true,
+            "message": "请填写端口"
+          },
+          {
+            "pattern": "^[0-9]{4,5}$",
+            "message": "端口应为 4-5 位数字"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "访问与性能",
+    "items": [
+      {
+        "type": "password",
+        "field": "wizard_token",
+        "label": "下载口令（可留空）"
+      },
+      {
+        "type": "tips",
+        "helpText": "留空则每次启动随机生成，口令会写进应用数据目录的 medreview.log。审阅/标记不需要口令，只有打包下载需要。"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_gpu",
+        "label": "显卡加速（仅当 NAS 有可用显卡时生效，失败自动回退 CPU）",
+        "initValue": "false"
+      }
+    ]
+  },
+  {
+    "stepTitle": "超管（可选）",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_admin_user",
+        "label": "超管账号（留空=任意）",
+        "initValue": "admin"
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_pass",
+        "label": "超管密码（留空=不启用登录）"
+      },
+      {
+        "type": "tips",
+        "helpText": "局域网可留空；挂公网或多用户使用建议填。填了之后打开应用会先要求登录，密码至少 8 位。忘记密码可重装或在终端删掉配置目录下的 users.json。"
+      }
+    ]
+  }
+]

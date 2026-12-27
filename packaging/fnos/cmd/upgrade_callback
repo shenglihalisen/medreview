@@ -1,0 +1,8 @@
+#!/bin/bash
+# 升级后：新文件补可执行位，然后启动
+chmod +x "${TRIM_APPDEST}/medreview" 2>/dev/null
+chmod +x "${TRIM_APPDEST}/tools/ffmpeg/ffmpeg" 2>/dev/null
+chmod +x "${TRIM_APPDEST}/tools/ffmpeg/ffprobe" 2>/dev/null
+chmod +x "$(dirname "$0")/"* 2>/dev/null
+bash "$(dirname "$0")/main" start
+exit 0

@@ -92,12 +92,18 @@ go build -tags gui -ldflags "-H=windowsgui" -o medreview_ui.exe .
 
 ```bash
 ./build-linux.sh            # 单文件版（约 280 MB）：内嵌 ffmpeg / ffprobe / ImageMagick
-./build-linux.sh --slim     # 精简版（约 12 MB）：工具外置，fnOS 包用这个
+./build-linux.sh --slim     # 精简版（约 45 MB，含 ONNX Runtime）：工具外置，fnOS 包用这个
 ```
 
 - **单文件版（默认）**：构建前把 Linux 版 `ffmpeg`、`ffprobe` 放进 `tools/ffmpeg-linux/`，把静态 `magick` 放进 `tools/imagemagick-linux/`（两者都不入库）。首次运行会把工具释放到 `~/.cache/medreview/`（按文件大小比对，内置版本更新自动重释），之后二进制可拷到任何 Linux 机器直接跑。
-- **精简版（`--slim`）**：不内嵌，运行时在程序目录 `tools/ffmpeg/`、`tools/imagemagick/` 或 `PATH` 里找工具；体积小，适合随包分发（fnOS 原生包即此形态）。
+- **精简版（`--slim`）**：不内嵌 ffmpeg/ImageMagick（仍内嵌 ONNX Runtime 与模型，支持 `-qc-ai`），运行时在程序目录 `tools/ffmpeg/`、`tools/imagemagick/` 或 `PATH` 里找工具；适合随包分发（fnOS 原生包即此形态）。输出默认 `dist/medreview-linux-amd64-slim`，不会覆盖单文件版。
 - **RAW / HEIC**：依赖 ImageMagick 的 `magick`；单文件版已内嵌，精简版需自备（`PATH` 或 `tools/imagemagick/`）。
+- **飞牛 fnOS 安装包（`.fpk`）**：模板在 `packaging/fnos/`，一条命令可复现打包（checksum 自动按 `md5(app.tgz)` 计算）：
+  ```bash
+  ./build-linux.sh --slim
+  python _verify/_pack_fnos.py 1.6.1 --changelog "v1.6.1: ..."
+  # -> dist/medreview-1.6.1-fnos-x86_64.fpk
+  ```
 - **系统服务**：`packaging/linux/medreview.service` 是可直接改用的 systemd 模板（改路径、用户、素材目录即可）。
 - **硬件加速**：QC 解码的 `auto` 候选为 `cuda → qsv → vaapi`；`-qcdec` 也接受 `vaapi`（设备节点默认自动找 `/dev/dri/renderD128…131`，可用 `MEDREVIEW_VAAPI_DEVICE` 覆盖）。编码仍为 `nvenc` / `qsv` / CPU 三档，VAAPI 编码尚未接入。
 - **打开浏览器**：有桌面环境时用 `xdg-open`；无桌面（服务器）时忽略即可，地址会打印在日志里。
@@ -445,12 +451,18 @@ The repository builds a GUI-less Linux binary in two flavours:
 
 ```bash
 ./build-linux.sh            # single-file build (~280 MB): embeds ffmpeg / ffprobe / ImageMagick
-./build-linux.sh --slim     # slim build (~12 MB): tools are external; used by the fnOS package
+./build-linux.sh --slim     # slim build (~45 MB, includes ONNX Runtime): tools are external; used by the fnOS package
 ```
 
 - **Single-file (default)**: before building, put the Linux `ffmpeg` and `ffprobe` into `tools/ffmpeg-linux/`, and a static `magick` into `tools/imagemagick-linux/` (neither is tracked). On first run the tools are extracted to `~/.cache/medreview/` (size-compared, re-extracted when the embedded version changes), so the binary can be copied to any Linux machine and just run.
-- **Slim (`--slim`)**: nothing embedded; tools are looked up in `tools/ffmpeg/`, `tools/imagemagick/` next to the binary, then `PATH`. Small, good for packaging (the fnOS native package uses this).
+- **Slim (`--slim`)**: ffmpeg/ImageMagick are external (looked up in `tools/ffmpeg/`, `tools/imagemagick/` next to the binary, then `PATH`), while ONNX Runtime and the model are still embedded so `-qc-ai` works. Output defaults to `dist/medreview-linux-amd64-slim` and never overwrites the single-file build.
 - **RAW / HEIC**: needs ImageMagick's `magick`; the single-file build embeds it, the slim build requires your own (`PATH` or `tools/imagemagick/`).
+- **fnOS (飞牛) package (`.fpk`)**: templates live in `packaging/fnos/`; reproducible build (checksum = `md5(app.tgz)` computed automatically):
+  ```bash
+  ./build-linux.sh --slim
+  python _verify/_pack_fnos.py 1.6.1 --changelog "v1.6.1: ..."
+  # -> dist/medreview-1.6.1-fnos-x86_64.fpk
+  ```
 - **Service**: `packaging/linux/medreview.service` is a ready-to-adapt systemd unit (adjust paths, user, media root).
 - **Hardware acceleration**: QC decoding tries `cuda → qsv → vaapi` in `auto` mode; `-qcdec` also accepts `vaapi` (the device node is auto-detected at `/dev/dri/renderD128…131`, override with `MEDREVIEW_VAAPI_DEVICE`). Encoding still offers `nvenc` / `qsv` / CPU only; VAAPI encoding is not wired up yet.
 - **Browser**: `xdg-open` is used when a desktop session exists; on headless servers the address is printed to the log instead.

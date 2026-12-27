@@ -1,0 +1,6 @@
+#!/bin/bash
+# 安装前：只做提示性检查，不阻断安装（目录为空时应用内仍可选择素材目录）
+if [ -z "${wizard_media_root:-}" ]; then
+    echo "提示：未填写素材根目录，安装后可在应用设置或网页里再选。" >> "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
+fi
+exit 0
