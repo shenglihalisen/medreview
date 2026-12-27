@@ -426,27 +426,74 @@ select.dinput { cursor: pointer; }
 const $ = (id) => document.getElementById(id);
 
 // ---------- 后端地址：前后端分离部署 ----------
-// 优先级：?api=http://nas:8080（记进 localStorage） → localStorage["medreview.api"] → 同源。
-// 同源部署时 API_BASE 是空串，下面的 U()/H() 就是恒等变换，不改变原有行为。
+// 优先级：?api=http://nas:8080（仅可信才记进 localStorage） → localStorage["medreview.api"] → 同源。
+// 与后端 allowedOrigin 对齐：同源、回环、私有网段，或显式白名单才可信；
+// 不可信的 ?api= 丢弃，且绝不附带 Bearer 凭据。
 const API_BASE = (function () {
   const clean = (v) => String(v || '').trim().replace(/\/+$/, '');
+  const stripApiParam = () => {
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.has('api')) {
+        u.searchParams.delete('api');
+        history.replaceState(null, '', u.pathname + u.search + u.hash);
+      }
+    } catch (e) {}
+  };
   try {
     const q = new URLSearchParams(location.search).get('api');
-    if (q) { localStorage.setItem('medreview.api', clean(q)); return clean(q); }
+    if (q) {
+      const b = clean(q);
+      if (isTrustedApiBase(b)) {
+        try { localStorage.setItem('medreview.api', b); } catch (e) {}
+        return b;
+      }
+      stripApiParam();
+    }
   } catch (e) {}
   try {
-    const s = localStorage.getItem('medreview.api');
-    if (s) return clean(s);
+    const s = clean(localStorage.getItem('medreview.api'));
+    if (s) {
+      if (isTrustedApiBase(s)) return s;
+      localStorage.removeItem('medreview.api');
+    }
   } catch (e) {}
   return '';
 })();
+
+function isTrustedApiBase(v) {
+  const clean = (x) => String(x || '').trim().replace(/\/+$/, '');
+  const base = clean(v);
+  if (!base) return true;
+  if (!/^https?:\/\//i.test(base)) return false;
+  let u;
+  try { u = new URL(base); } catch (e) { return false; }
+  if (u.username || u.password) return false;
+  if (u.origin === location.origin) return true;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (m) {
+    const a = +m[1], b = +m[2];
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  if (/^f[cd][0-9a-f]{2}:/i.test(host)) return true;
+  let allow = [];
+  try {
+    if (Array.isArray(window.__MR_API_ORIGINS__)) allow = allow.concat(window.__MR_API_ORIGINS__);
+    allow = allow.concat(JSON.parse(localStorage.getItem('medreview.api.allow') || '[]'));
+  } catch (e) {}
+  return allow.some((o) => clean(o) === u.origin);
+}
+
+const TRUSTED_API = isTrustedApiBase(API_BASE);
 
 function U(p) { return API_BASE + p; }
 
 // 跨源时浏览器不会带上 Cookie，必须用启动时显示/存下的下载口令做 Bearer。
 function H(extra) {
   const h = extra || {};
-  if (API_BASE) {
+  if (API_BASE && TRUSTED_API) {
     let tk = '';
     try { tk = localStorage.getItem('mr_token') || ''; } catch (e) {}
     if (tk) h['Authorization'] = 'Bearer ' + tk;
@@ -573,11 +620,12 @@ function renderVTrans() {
     return;
   }
   meta.textContent = vt.active ? '进行中' : (vt.finishedAt ? '已结束' : '待开始');
+  meta.dataset.status = meta.textContent;
   if (vt.active) {
     const p = vt.total > 0 ? Math.round(vt.probed / vt.total * 100) : 0;
     prog.style.display = 'block';
     $('vtfill').style.width = p + '%';
-    $('vtnow').textContent = (vt.current ? '正在处理：' + esc(vt.current) : '准备中…')
+    $('vtnow').textContent = (vt.current ? '正在处理：' + vt.current : '准备中…')
       + `　已探测 ${fmt(vt.probed)}/${fmt(vt.total)}（${p}%）`;
   } else {
     prog.style.display = 'none';
@@ -585,7 +633,7 @@ function renderVTrans() {
   const F = vt.files || [];
   // 正在转/排队：带实时百分比
   const runningDetail = (F.filter(f => f.state === 'transcoding' || f.state === 'queued')
-    .map(f => `${esc(f.name)}　${f.pct}%`).join('\n'));
+    .map(f => `${f.name}　${f.pct}%`).join('\n'));
   grid.innerHTML = [
     vtcell(vt.total, '视频总数', '', `库中视频总数\n共 ${fmt(vt.total)} 个视频`),
     vtcell(vt.needConv, '需转码', 'warn',
@@ -686,7 +734,7 @@ let VT_SORTKEY = 'smart';
 let VT_QUERY = '';
 
 function renderVTransList(files) {
-  const box = $('vtlist'), meta = $('vtlist-meta');
+  const box = $('vtlist'), meta = $('vt-meta');
   if (!box) return;
   const all = files || [];
   let list = all;
@@ -702,8 +750,8 @@ function renderVTransList(files) {
     b.classList.toggle('on', b.getAttribute('data-vt') === VT_FILTER);
   });
 
-  if (!all.length) { box.innerHTML = ''; meta.textContent = ''; return; }
-  meta.textContent = `${list.length} / ${all.length} 个视频`;
+  if (!all.length) { box.innerHTML = ''; if (meta) { meta.textContent = ''; meta.dataset.status = ''; } return; }
+  if (meta) meta.textContent = (meta.dataset.status ? meta.dataset.status + ' · ' : '') + `${list.length} / ${all.length} 个视频`;
   if (!list.length) {
     box.innerHTML = `<div class="dempty">没有符合条件的视频</div>`;
     return;

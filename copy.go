@@ -2,13 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -52,11 +55,10 @@ func (h *Handler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		rootAbs = h.store.Root()
 	}
 	// 不允许导出到素材目录内部，否则会把素材复制进自己里面，下一轮扫描又翻倍
-	if rootAbs != "" {
-		if destAbs == rootAbs || strings.HasPrefix(destAbs, rootAbs+string(filepath.Separator)) {
-			http.Error(w, "目标目录不能位于素材目录内部", http.StatusBadRequest)
-			return
-		}
+	// Windows 盘符/路径大小写不敏感，且要解析已存在路径的符号链接/junction。
+	if rootAbs != "" && destWithinRoot(rootAbs, destAbs) {
+		http.Error(w, "目标目录不能位于素材目录内部", http.StatusBadRequest)
+		return
 	}
 	if len(destAbs) <= 3 {
 		http.Error(w, "目标目录不能是磁盘根目录", http.StatusBadRequest)
@@ -126,7 +128,9 @@ func (h *Handler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		dst := filepath.Join(destAbs, filepath.FromSlash(rel))
 		src := h.store.absPath(f.RelPath)
 
-		if fi, err := os.Stat(dst); err == nil && fi.Size() == f.Size && f.Size > 0 {
+		if fi, err := os.Stat(dst); err == nil &&
+			fi.Mode().IsRegular() && f.Size > 0 && f.MTime > 0 &&
+			fi.Size() == f.Size && fi.ModTime().Unix() == f.MTime {
 			skipped++
 			status[f.ID] = "已存在跳过"
 			continue
@@ -152,6 +156,11 @@ func (h *Handler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		bytes += n
 		copied++
 		status[f.ID] = "已复制"
+		// 对齐源文件的秒级 mtime，让重复导出能稳定命中上面的跳过条件
+		if f.MTime > 0 {
+			ts := time.Unix(f.MTime, 0)
+			_ = os.Chtimes(dst, ts, ts)
+		}
 	}
 
 	// 导出清单：范围内每一个文件（含未保留的）都列进表里 ——
@@ -200,45 +209,117 @@ func (h *Handler) handleCopy(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func copyFile(src, dst string) (int64, error) {
+var copyTmpSeq uint64
+
+// createCopyTmp 在 dst 同目录建一个全局唯一的 .part.<seq> 临时文件（O_EXCL 防撞）。
+func createCopyTmp(dst string) (string, *os.File, error) {
+	for i := 0; i < 32; i++ {
+		tmp := fmt.Sprintf("%s.part.%d", dst, atomic.AddUint64(&copyTmpSeq, 1))
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			return tmp, f, nil
+		}
+		if !os.IsExist(err) {
+			return "", nil, err
+		}
+	}
+	return "", nil, os.ErrExist
+}
+
+func copyFile(src, dst string) (n int64, err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return 0, err
 	}
-	defer in.Close()
-	tmp := dst + ".part"
-	out, err := os.Create(tmp)
+	defer func() {
+		if cerr := in.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+	tmp, out, err := createCopyTmp(dst)
 	if err != nil {
 		return 0, err
 	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			os.Remove(tmp)
+		}
+	}()
 	buf := make([]byte, 4*1024*1024)
-	n, err := io.CopyBuffer(out, in, buf)
-	out.Close()
+	n, err = io.CopyBuffer(out, in, buf)
+	if cerr := out.Close(); cerr != nil && err == nil {
+		err = cerr
+	}
 	if err != nil {
-		os.Remove(tmp)
 		return 0, err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
-		// Windows 上目标已存在时 rename 会失败，这种情况直接覆盖写一次
-		out2, e2 := os.Create(dst)
-		if e2 != nil {
-			return 0, err
-		}
-		in2, e3 := os.Open(src)
-		if e3 != nil {
-			out2.Close()
-			return 0, err
-		}
-		n2, e4 := io.CopyBuffer(out2, in2, buf)
-		out2.Close()
-		in2.Close()
-		if e4 != nil {
-			return 0, e4
-		}
-		return n2, nil
+	// Windows 上目标已存在时 os.Rename 会失败；replaceFileAtomic 先备份旧文件再
+	// 就位（失败还原），比原来直接 os.Create(dst) 覆盖写更安全，也不会丢旧文件。
+	if err := replaceFileAtomic(tmp, dst); err != nil {
+		return 0, err
 	}
+	cleanup = false
 	return n, nil
+}
+
+// destWithinRoot 判断 dest 是否落在素材根 root 内（含 root 自身）。
+// Windows 盘符和路径大小写不敏感，统一 Clean + EqualFold 比较；
+// 再对已存在路径逐级 EvalSymlinks，解析后的真实路径若落在 root/rootReal 内同样拒绝。
+func destWithinRoot(root, dest string) bool {
+	root, dest = filepath.Clean(root), filepath.Clean(dest)
+	if samePathFold(root, dest) || pathWithinFold(root, dest) {
+		return true
+	}
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err == nil {
+		if samePathFold(rootReal, dest) || pathWithinFold(rootReal, dest) {
+			return true
+		}
+	}
+	if destReal, err := evalExistingPrefix(dest); err == nil {
+		if samePathFold(root, destReal) || pathWithinFold(root, destReal) {
+			return true
+		}
+		if rootReal != "" && (samePathFold(rootReal, destReal) || pathWithinFold(rootReal, destReal)) {
+			return true
+		}
+	}
+	return false
+}
+
+func samePathFold(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// pathWithinFold 与 store.go 的 pathWithin 同理，但在 Windows 上按大小写不敏感比较路径段。
+func pathWithinFold(root, p string) bool {
+	root, p = filepath.Clean(root), filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		root, p = strings.ToLower(root), strings.ToLower(p)
+	}
+	return pathWithin(root, p)
+}
+
+// evalExistingPrefix 逐级解析 p 中已存在的分量；不存在的末尾分量原样拼回。
+func evalExistingPrefix(p string) (string, error) {
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real, nil
+	}
+	dir := filepath.Dir(p)
+	if dir == p {
+		return "", errors.New("无法继续向上解析路径")
+	}
+	parentReal, err := evalExistingPrefix(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parentReal, filepath.Base(p)), nil
 }
 
 // handleBrowseDest 给"导出到本机目录"用的目标目录选择器，允许新建目录。

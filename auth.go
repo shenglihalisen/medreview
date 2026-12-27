@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -78,6 +79,69 @@ type authState struct {
 type failRec struct {
 	n     int
 	first time.Time
+}
+
+// userHash 在 usersMu 下取一份密码哈希快照。
+// bcrypt 比较慢，不能持锁比较；但读 Users map 必须持锁，
+// 否则并发管理员写 map 会触发 Go 的 fatal error: concurrent map read and map write。
+func (h *Handler) userHash(user string) (string, bool) {
+	h.auth.usersMu.Lock()
+	hash, ok := h.authCfg.Users[user]
+	h.auth.usersMu.Unlock()
+	return hash, ok
+}
+
+// usersChangeErr 区分「业务规则拒绝」与「落盘失败」，便于映射回原来的 HTTP 状态码。
+type usersChangeErr struct {
+	status int
+	msg    string
+}
+
+func (e usersChangeErr) Error() string { return e.msg }
+
+// commitUsers 在 usersMu 下串行完成：
+//
+//	拷贝内存快照 → mutate 校验/修改 → 原子写 users.json → 落盘成功后才替换内存。
+//
+// 旧实现先改内存、释放锁后再写盘，而且用固定 .tmp 名：并发管理员请求会互相踩
+// 临时文件，落盘失败还会让内存与磁盘分叉。这里把整条链收进同一把锁里，
+// 失败时直接返回、内存一字节不动，调用方按 writeUsersChangeErr 汇报即可。
+func (h *Handler) commitUsers(mutate func(users map[string]string, admins map[string]bool) error) error {
+	h.auth.usersMu.Lock()
+	defer h.auth.usersMu.Unlock()
+
+	users := make(map[string]string, len(h.authCfg.Users))
+	for n, v := range h.authCfg.Users {
+		users[n] = v
+	}
+	admins := make(map[string]bool, len(h.authCfg.Admins))
+	for n, v := range h.authCfg.Admins {
+		if v {
+			admins[n] = true
+		}
+	}
+	if err := mutate(users, admins); err != nil {
+		return err
+	}
+	if err := persistUsers(h.authCfg.UsersPath, users, admins, h.authCfg.Ephemeral); err != nil {
+		return err
+	}
+	h.authCfg.Users = users
+	h.authCfg.Admins = admins
+	return nil
+}
+
+// writeUsersChangeErr 把 commitUsers 的错误写成响应；业务拒绝用原状态码，
+// 落盘失败统一 500 并记审计。返回 true 表示已写出响应。
+func (h *Handler) writeUsersChangeErr(w http.ResponseWriter, r *http.Request, op, auditAction, failStatus string, err error) bool {
+	var ce usersChangeErr
+	if errors.As(err, &ce) {
+		writeJSONStatus(w, ce.status, map[string]any{"error": ce.msg})
+		return true
+	}
+	h.auth.logAudit(r, op, auditAction, failStatus)
+	writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "写入 users.json 失败"})
+	return true
 }
 
 // parseTrustedProxies 把 CIDR / 单个 IP 列表解析成可匹配的网段。
@@ -452,7 +516,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请求格式错误", http.StatusBadRequest)
 		return
 	}
-	hash, ok := h.authCfg.Users[req.User]
+	hash, ok := h.userHash(req.User)
 	pass := []byte(req.Password)
 	if !ok || bcrypt.CompareHashAndPassword([]byte(hash), pass) != nil {
 		h.auth.noteLogin(ip, false)
@@ -636,9 +700,7 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auth.usersMu.Lock()
-	hash := h.authCfg.Users[me]
-	h.auth.usersMu.Unlock()
+	hash, _ := h.userHash(me)
 	if hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Old)) != nil {
 		h.auth.logAudit(r, me, "password-change", "fail(old)")
 		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "当前密码不正确"})
@@ -650,15 +712,13 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auth.usersMu.Lock()
-	h.authCfg.Users[me] = string(newHash)
-	snapshot := make(map[string]string, len(h.authCfg.Users))
-	for n, v := range h.authCfg.Users {
-		snapshot[n] = v
-	}
-	h.auth.usersMu.Unlock()
-
-	if err := persistUsers(h.authCfg.UsersPath, snapshot, h.snapshotAdmins(), h.authCfg.Ephemeral); err != nil {
+	if err := h.commitUsers(func(users map[string]string, _ map[string]bool) error {
+		if users[me] != hash {
+			return usersChangeErr{http.StatusConflict, "账号已被其他操作修改，请重试"}
+		}
+		users[me] = string(newHash)
+		return nil
+	}); err != nil {
 		h.auth.logAudit(r, me, "password-change", "fail(write)")
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "写入 users.json 失败: " + err.Error()})
 		return
@@ -670,8 +730,12 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// persistUsers 原子写回 users.json（先写 .tmp 再 rename，避免半截文件）。
+// persistUsers 原子写回 users.json：同目录唯一临时文件 → 写 + Sync + Close → 原子替换。
 // 权限固定 0600：里面虽然是哈希，也属于凭据。
+//
+// 临时文件必须用 os.CreateTemp 取唯一名字：旧版固定 path+".tmp"，并发管理员请求
+// 会同时打开同一个文件互相截断。句柄必须在 Rename 前 Close，否则 Windows 上
+// 目标文件被占用时替换会失败（或被火绒/ Defender 短暂锁住时留下半截内容）。
 func persistUsers(path string, users map[string]string, admins map[string]bool, ephemeral bool) error {
 	var list []string
 	for n := range admins {
@@ -687,14 +751,37 @@ func persistUsers(path string, users map[string]string, admins map[string]bool, 
 		return err
 	}
 	b = append(b, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		// Windows 上 chmod 基本无效，忽略
 	}
-	return os.Rename(tmp, path)
+	if err := atomicReplace(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // ---------- 超管（2026-11-03）----------
@@ -803,35 +890,22 @@ func (h *Handler) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) 
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "密码至少 8 位"})
 		return
 	}
-	h.auth.usersMu.Lock()
-	if _, exists := h.authCfg.Users[req.Name]; exists {
-		h.auth.usersMu.Unlock()
-		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "用户已存在"})
-		return
-	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
 	if err != nil {
-		h.auth.usersMu.Unlock()
 		http.Error(w, "生成失败", http.StatusInternalServerError)
 		return
 	}
-	h.authCfg.Users[req.Name] = string(hash)
-	if req.Admin {
-		h.authCfg.Admins[req.Name] = true
-	}
-	users := make(map[string]string, len(h.authCfg.Users))
-	for n, v := range h.authCfg.Users {
-		users[n] = v
-	}
-	admins := make(map[string]bool, len(h.authCfg.Admins))
-	for n, v := range h.authCfg.Admins {
-		admins[n] = v
-	}
-	h.auth.usersMu.Unlock()
-
-	if err := persistUsers(h.authCfg.UsersPath, users, admins, h.authCfg.Ephemeral); err != nil {
-		h.auth.logAudit(r, op, "admin-create "+req.Name, "fail(write)")
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "写入 users.json 失败"})
+	if err := h.commitUsers(func(users map[string]string, admins map[string]bool) error {
+		if _, exists := users[req.Name]; exists {
+			return usersChangeErr{http.StatusConflict, "用户已存在"}
+		}
+		users[req.Name] = string(hash)
+		if req.Admin {
+			admins[req.Name] = true
+		}
+		return nil
+	}); err != nil {
+		h.writeUsersChangeErr(w, r, op, "admin-create "+req.Name, "fail(write)", err)
 		return
 	}
 	h.auth.logAudit(r, op, "admin-create "+req.Name, "ok")
@@ -865,25 +939,14 @@ func (h *Handler) handleAdminResetPassword(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "生成失败", http.StatusInternalServerError)
 		return
 	}
-	h.auth.usersMu.Lock()
-	if _, exists := h.authCfg.Users[req.Name]; !exists {
-		h.auth.usersMu.Unlock()
-		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "用户不存在"})
-		return
-	}
-	h.authCfg.Users[req.Name] = string(hash)
-	users := make(map[string]string, len(h.authCfg.Users))
-	for n, v := range h.authCfg.Users {
-		users[n] = v
-	}
-	admins := make(map[string]bool, len(h.authCfg.Admins))
-	for n, v := range h.authCfg.Admins {
-		admins[n] = v
-	}
-	h.auth.usersMu.Unlock()
-	if err := persistUsers(h.authCfg.UsersPath, users, admins, h.authCfg.Ephemeral); err != nil {
-		h.auth.logAudit(r, op, "admin-reset "+req.Name, "fail(write)")
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "写入 users.json 失败"})
+	if err := h.commitUsers(func(users map[string]string, _ map[string]bool) error {
+		if _, exists := users[req.Name]; !exists {
+			return usersChangeErr{http.StatusNotFound, "用户不存在"}
+		}
+		users[req.Name] = string(hash)
+		return nil
+	}); err != nil {
+		h.writeUsersChangeErr(w, r, op, "admin-reset "+req.Name, "fail(write)", err)
 		return
 	}
 	h.auth.logAudit(r, op, "admin-reset "+req.Name, "ok")
@@ -911,40 +974,27 @@ func (h *Handler) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) 
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "不能删除自己"})
 		return
 	}
-	h.auth.usersMu.Lock()
-	if _, exists := h.authCfg.Users[req.Name]; !exists {
-		h.auth.usersMu.Unlock()
-		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "用户不存在"})
-		return
-	}
-	// 最后一名超管不能删
-	if h.authCfg.Admins[req.Name] {
-		n := 0
-		for _, v := range h.authCfg.Admins {
-			if v {
-				n++
+	if err := h.commitUsers(func(users map[string]string, admins map[string]bool) error {
+		if _, exists := users[req.Name]; !exists {
+			return usersChangeErr{http.StatusNotFound, "用户不存在"}
+		}
+		// 最后一名超管不能删
+		if admins[req.Name] {
+			n := 0
+			for _, v := range admins {
+				if v {
+					n++
+				}
+			}
+			if n <= 1 {
+				return usersChangeErr{http.StatusBadRequest, "这是最后一个超管，不能删除"}
 			}
 		}
-		if n <= 1 {
-			h.auth.usersMu.Unlock()
-			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "这是最后一个超管，不能删除"})
-			return
-		}
-	}
-	delete(h.authCfg.Users, req.Name)
-	delete(h.authCfg.Admins, req.Name)
-	users := make(map[string]string, len(h.authCfg.Users))
-	for n, v := range h.authCfg.Users {
-		users[n] = v
-	}
-	admins := make(map[string]bool, len(h.authCfg.Admins))
-	for n, v := range h.authCfg.Admins {
-		admins[n] = v
-	}
-	h.auth.usersMu.Unlock()
-	if err := persistUsers(h.authCfg.UsersPath, users, admins, h.authCfg.Ephemeral); err != nil {
-		h.auth.logAudit(r, op, "admin-delete "+req.Name, "fail(write)")
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "写入 users.json 失败"})
+		delete(users, req.Name)
+		delete(admins, req.Name)
+		return nil
+	}); err != nil {
+		h.writeUsersChangeErr(w, r, op, "admin-delete "+req.Name, "fail(write)", err)
 		return
 	}
 	h.auth.logAudit(r, op, "admin-delete "+req.Name, "ok")
@@ -969,42 +1019,29 @@ func (h *Handler) handleAdminSetRole(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请求格式错误", http.StatusBadRequest)
 		return
 	}
-	h.auth.usersMu.Lock()
-	if _, exists := h.authCfg.Users[req.Name]; !exists {
-		h.auth.usersMu.Unlock()
-		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "用户不存在"})
-		return
-	}
-	if !req.Admin && h.authCfg.Admins[req.Name] {
-		n := 0
-		for _, v := range h.authCfg.Admins {
-			if v {
-				n++
+	if err := h.commitUsers(func(users map[string]string, admins map[string]bool) error {
+		if _, exists := users[req.Name]; !exists {
+			return usersChangeErr{http.StatusNotFound, "用户不存在"}
+		}
+		if !req.Admin && admins[req.Name] {
+			n := 0
+			for _, v := range admins {
+				if v {
+					n++
+				}
+			}
+			if n <= 1 {
+				return usersChangeErr{http.StatusBadRequest, "这是最后一个超管，不能降级"}
 			}
 		}
-		if n <= 1 {
-			h.auth.usersMu.Unlock()
-			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "这是最后一个超管，不能降级"})
-			return
+		if req.Admin {
+			admins[req.Name] = true
+		} else {
+			delete(admins, req.Name)
 		}
-	}
-	if req.Admin {
-		h.authCfg.Admins[req.Name] = true
-	} else {
-		delete(h.authCfg.Admins, req.Name)
-	}
-	users := make(map[string]string, len(h.authCfg.Users))
-	for n, v := range h.authCfg.Users {
-		users[n] = v
-	}
-	admins := make(map[string]bool, len(h.authCfg.Admins))
-	for n, v := range h.authCfg.Admins {
-		admins[n] = v
-	}
-	h.auth.usersMu.Unlock()
-	if err := persistUsers(h.authCfg.UsersPath, users, admins, h.authCfg.Ephemeral); err != nil {
-		h.auth.logAudit(r, op, "admin-role "+req.Name, "fail(write)")
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "写入 users.json 失败"})
+		return nil
+	}); err != nil {
+		h.writeUsersChangeErr(w, r, op, "admin-role "+req.Name, "fail(write)", err)
 		return
 	}
 	action := "admin-demote "

@@ -89,30 +89,11 @@ func (h *Handler) handleZip(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	zw := zip.NewWriter(w)
-	written := 0
-	var totalBytes int64
-	clientGone := false
-	for _, f := range files {
-		if err := writeZipEntry(zw, h.store, f, base); err != nil {
-			if isClientAbort(err) {
-				// 连接已经被客户端断了，继续往里写只会一遍遍报同样的错
-				clientGone = true
-				break
-			}
-			log.Printf("打包跳过 %s: %v", f.RelPath, err)
-			continue
-		}
-		written++
-		totalBytes += f.Size
-	}
+	written, totalBytes, status, clientGone := zipEntries(zw, h.store, files, base)
 	// 导出清单：一式两份 —— ① zip 里附带一份；② 程序工作目录落一份。
 	// 第二份走writeManifest()：固定文件名 + 先清旧的，任意时刻目录里最多一份
 	// （用户 2026-10-10 要求：最终只留一份 CSV，其余退出时自动删）。
 	if all, err := h.store.FilesInFolders(ids); err == nil {
-		status := map[int64]string{}
-		for _, f := range files {
-			status[f.ID] = "已打包"
-		}
 		summary := [][2]string{
 			{"来源目录", h.store.Root()},
 			{"打包范围", fname},
@@ -137,6 +118,32 @@ func (h *Handler) handleZip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("打包完成: %s, %d 个文件, %.1f MB", fname, written, float64(totalBytes)/1024/1024)
+}
+
+// zipEntries 逐条写 zip，并只把**真正写入成功**的文件标成「已打包」，
+// 返回成功数、实际写入字节数、状态表（给导出清单用）以及客户端是否中断。
+// 失败跳过（文件丢失/路径非法）或客户端中断（break）时，后续文件保持缺省「未导出」，
+// 保证清单与 zip 实际内容严格一致。
+func zipEntries(zw *zip.Writer, store *Store, files []FileItem, base string) (
+	written int, totalBytes int64, status map[int64]string, clientGone bool,
+) {
+	status = map[int64]string{}
+	for _, f := range files {
+		n, err := writeZipEntry(zw, store, f, base)
+		if err != nil {
+			if isClientAbort(err) {
+				// 连接已经被客户端断了，继续往里写只会一遍遍报同样的错
+				clientGone = true
+				break
+			}
+			log.Printf("打包跳过 %s: %v", f.RelPath, err)
+			continue
+		}
+		written++
+		totalBytes += n
+		status[f.ID] = "已打包"
+	}
+	return written, totalBytes, status, clientGone
 }
 
 // isClientAbort 判断错误是不是「客户端断开了连接」。
@@ -165,7 +172,7 @@ func isClientAbort(err error) bool {
 	return false
 }
 
-func writeZipEntry(zw *zip.Writer, store *Store, f FileItem, base string) error {
+func writeZipEntry(zw *zip.Writer, store *Store, f FileItem, base string) (int64, error) {
 	rel := strings.TrimPrefix(filepath.ToSlash(f.RelPath), "./")
 	if base != "" {
 		rel = strings.TrimPrefix(rel, base+"/")
@@ -174,13 +181,13 @@ func writeZipEntry(zw *zip.Writer, store *Store, f FileItem, base string) error 
 		rel = f.Name
 	}
 	if relEscapes(rel) {
-		return fmt.Errorf("文件路径非法: %s", rel)
+		return 0, fmt.Errorf("文件路径非法: %s", rel)
 	}
 
 	src := store.absPath(f.RelPath)
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer in.Close()
 
@@ -198,12 +205,13 @@ func writeZipEntry(zw *zip.Writer, store *Store, f FileItem, base string) error 
 	}
 	fw, err := zw.CreateHeader(fh)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := io.Copy(fw, in); err != nil {
-		return err
+	n, err := io.Copy(fw, in)
+	if err != nil {
+		return 0, err
 	}
-	return nil
+	return n, nil
 }
 
 func sanitizeFileName(s string) string {

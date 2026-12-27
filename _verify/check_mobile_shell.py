@@ -23,6 +23,13 @@ import subprocess
 import sys
 import time
 
+# 中文 Windows 控制台默认 GBK，断言名里含 ☰ 等字符会触发 UnicodeEncodeError；
+# 强制 UTF-8 输出（errors=replace 兜底）保证验收脚本在 CP936 下不崩。
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
+
 D = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(D, 'medreview.exe')
 RUN = os.path.join(D, '_verify', 'mobile')

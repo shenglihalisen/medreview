@@ -5,13 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // 会话签名必须能防篡改：改一个字符就失效。
@@ -285,5 +291,295 @@ func TestAuthWrapCSRF(t *testing.T) {
 	wrapped.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("跨站 POST 应 403，实际 %d", rec.Code)
+	}
+}
+
+// ---------------------------------------------------------------- A1/A2 并发认证回归
+
+func authTestHash(t *testing.T, pass string) string {
+	t.Helper()
+	b, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func newAuthTestHandler(t *testing.T, users map[string]string, admins map[string]bool) (*Handler, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "users.json")
+	if err := persistUsers(p, users, admins, false); err != nil {
+		t.Fatal(err)
+	}
+	return &Handler{
+		authCfg: authConfig{
+			Enabled:    true,
+			Users:      users,
+			Admins:     admins,
+			SessionKey: []byte("0123456789abcdef0123456789abcdef"),
+			UsersPath:  p,
+		},
+		auth: newAuthState(authConfig{}),
+	}, p
+}
+
+func authPostJSON(t *testing.T, h *Handler, fn http.HandlerFunc, path, body, cookie string) int {
+	t.Helper()
+	r := httptest.NewRequest("POST", path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = "127.0.0.1:12345"
+	if cookie != "" {
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+	}
+	rec := httptest.NewRecorder()
+	fn(rec, r)
+	return rec.Code
+}
+
+func readPersistedUsers(t *testing.T, p string) (map[string]string, map[string]bool) {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Users  map[string]string `json:"users"`
+		Admins []string          `json:"admins"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("users.json 损坏: %v", err)
+	}
+	admins := map[string]bool{}
+	for _, n := range doc.Admins {
+		admins[n] = true
+	}
+	return doc.Users, admins
+}
+
+// A1/A2：并发登录（无锁读）与管理员改密/增删用户/升降权（有锁写）同时跑，
+// -race 下不得有数据竞争，也不能把 users.json 写坏或让内存与磁盘分叉。
+func TestAuthUsersConcurrentLoginAndAdminWrites(t *testing.T) {
+	adminHash := authTestHash(t, "adminpass")
+	aliceHash := authTestHash(t, "alicepass")
+	bobHash := authTestHash(t, "bobpass")
+	h, usersPath := newAuthTestHandler(t,
+		map[string]string{"admin": adminHash, "alice": aliceHash, "bob": bobHash},
+		map[string]bool{"admin": true},
+	)
+	adminCookie := signSession(h.authCfg.SessionKey, "admin", time.Now().Add(time.Hour), pwFingerprint(adminHash))
+
+	var wg sync.WaitGroup
+	// 登录侧：反复读 Users map 做 bcrypt 比较，同时拿 Cookie 读 sessionUser
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				code := authPostJSON(t, h, h.handleLogin, "/api/login", `{"user":"alice","password":"alicepass"}`, "")
+				if code != http.StatusOK {
+					t.Errorf("并发登录失败: %d", code)
+					return
+				}
+				_ = h.sessionUser(httptest.NewRequest("GET", "/api/auth/me", nil))
+			}
+		}()
+	}
+	// 管理员写侧：建/删用户、重置密码、升降权
+	for g := 0; g < 3; g++ {
+		g := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 6; i++ {
+				name := fmt.Sprintf("u%d_%d", g, i)
+				authPostJSON(t, h, h.handleAdminCreateUser, "/api/admin/users",
+					fmt.Sprintf(`{"name":%q,"password":"pass12345","admin":false}`, name), adminCookie)
+				authPostJSON(t, h, h.handleAdminResetPassword, "/api/admin/users/password",
+					`{"name":"alice","password":"newalicepass"}`, adminCookie)
+				authPostJSON(t, h, h.handleAdminSetRole, "/api/admin/users/role",
+					fmt.Sprintf(`{"name":%q,"admin":true}`, name), adminCookie)
+				authPostJSON(t, h, h.handleAdminDeleteUser, "/api/admin/users/delete",
+					fmt.Sprintf(`{"name":%q}`, name), adminCookie)
+			}
+		}()
+	}
+	// 自助改密侧：与管理员写并发
+	bobCookie := signSession(h.authCfg.SessionKey, "bob", time.Now().Add(time.Hour), pwFingerprint(bobHash))
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 6; i++ {
+			authPostJSON(t, h, h.handleChangePassword, "/api/auth/password",
+				`{"oldPassword":"bobpass","newPassword":"bobnewpass1"}`, bobCookie)
+			authPostJSON(t, h, h.handleChangePassword, "/api/auth/password",
+				`{"oldPassword":"bobnewpass1","newPassword":"bobpass"}`, bobCookie)
+		}
+	}()
+	wg.Wait()
+
+	// 落盘内容必须始终是合法 JSON，且与最后的内存快照一致
+	h.auth.usersMu.Lock()
+	memUsers := make(map[string]string, len(h.authCfg.Users))
+	for k, v := range h.authCfg.Users {
+		memUsers[k] = v
+	}
+	memAdmins := make(map[string]bool, len(h.authCfg.Admins))
+	for k, v := range h.authCfg.Admins {
+		memAdmins[k] = v
+	}
+	h.auth.usersMu.Unlock()
+	diskUsers, diskAdmins := readPersistedUsers(t, usersPath)
+	if len(memUsers) != len(diskUsers) {
+		t.Fatalf("内存与磁盘用户数不一致: mem=%d disk=%d", len(memUsers), len(diskUsers))
+	}
+	for k, v := range memUsers {
+		if diskUsers[k] != v {
+			t.Fatalf("用户 %s 内存与磁盘哈希不一致", k)
+		}
+	}
+	for k := range memAdmins {
+		if !diskAdmins[k] {
+			t.Fatalf("超管 %s 内存有而磁盘没有", k)
+		}
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(usersPath), ".users.json.tmp-*"))
+	if len(leftovers) != 0 {
+		t.Fatalf("残留临时文件: %v", leftovers)
+	}
+}
+
+// A2：persistUsers 并发调用不得用固定 .tmp 互相踩坏，也不留临时文件。
+func TestPersistUsersConcurrentAtomic(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "users.json")
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		g := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				users := map[string]string{fmt.Sprintf("u%d_%d", g, i): "$2a$10$abcdefghijklmnopqrstuv"}
+				if err := persistUsers(p, users, map[string]bool{}, false); err != nil {
+					t.Errorf("persistUsers: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	readPersistedUsers(t, p)
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".users.json.tmp-*"))
+	if len(leftovers) != 0 {
+		t.Fatalf("残留临时文件: %v", leftovers)
+	}
+}
+
+// A2：落盘失败时内存必须回滚，不能出现内存已改、磁盘没改的分叉。
+func TestCommitUsersRollbackOnWriteFailure(t *testing.T) {
+	adminHash := authTestHash(t, "adminpass")
+	h, p := newAuthTestHandler(t,
+		map[string]string{"admin": adminHash}, map[string]bool{"admin": true})
+	adminCookie := signSession(h.authCfg.SessionKey, "admin", time.Now().Add(time.Hour), pwFingerprint(adminHash))
+	// 制造落盘失败：删掉 users.json 所在目录，CreateTemp 必然失败
+	if err := os.RemoveAll(filepath.Dir(p)); err != nil {
+		t.Fatal(err)
+	}
+	code := authPostJSON(t, h, h.handleAdminCreateUser, "/api/admin/users",
+		`{"name":"newuser","password":"pass12345","admin":true}`, adminCookie)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("落盘失败应返回 500，实际 %d", code)
+	}
+	h.auth.usersMu.Lock()
+	_, exists := h.authCfg.Users["newuser"]
+	isAdmin := h.authCfg.Admins["newuser"]
+	h.auth.usersMu.Unlock()
+	if exists || isAdmin {
+		t.Fatal("落盘失败后内存仍被修改，未回滚")
+	}
+}
+
+// ---------------------------------------------------------------- A3 启动兜底清理门控
+
+// 有活实例持锁时，即使存在「已完成全部」引子，启动兜底也不能删人家的库与密码。
+func TestMaybeCleanupOnStartBlockedByActiveDBLock(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "medreview.db")
+	users := filepath.Join(dir, "users.json")
+	for _, p := range []string{db, users} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := setSessionDone(db, true); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireSessionLock(db)
+	if err != nil {
+		t.Fatalf("第一实例应取得锁: %v", err)
+	}
+	if maybeCleanupOnStart(appConfig{dbPath: db, authFile: users}) {
+		t.Fatal("第二个实例不应在活实例持锁时清理")
+	}
+	for _, p := range []string{db, users, markerPath(db)} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("活实例的文件被误删: %s", p)
+		}
+	}
+	lock.Close()
+	if !maybeCleanupOnStart(appConfig{dbPath: db, authFile: users}) {
+		t.Fatal("无活实例持锁后应执行兜底清理")
+	}
+	for _, p := range []string{db, users, markerPath(db)} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("兜底清理没删掉 %s", p)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- A4 warmConc 锁
+
+// onFinish 回调写 warmConc 与 startWarmup 读 warmConc 分属不同 goroutine，
+// -race 下不得出现数据竞争。
+func TestWarmConcConcurrentAccess(t *testing.T) {
+	a := &app{}
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		g := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				if (g+i)%2 == 0 {
+					a.setWarmConc(2)
+				} else {
+					a.setWarmConc(0)
+				}
+				a.warmMu.Lock()
+				_ = a.warmConc
+				a.warmMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// ---------------------------------------------------------------- A8/A9 控制台与公网开关
+
+func TestStripNewlineKeepsPasswordSpaces(t *testing.T) {
+	if got := stripNewline(" 中文 密码 \r\n"); got != " 中文 密码 " {
+		t.Fatalf("只应去掉行尾换行，实际 %q", got)
+	}
+}
+
+func TestEnforcePublicModeFlags(t *testing.T) {
+	od, oq := enforcePublicModeFlags(false, true, true)
+	if !od || !oq {
+		t.Fatal("非公网模式不该改开关")
+	}
+	for _, in := range [][2]bool{{true, false}, {false, true}, {true, true}} {
+		od, oq = enforcePublicModeFlags(true, in[0], in[1])
+		if od || oq {
+			t.Fatalf("-public 下应关闭 openDL/allowQueryToken，实际 %v/%v", od, oq)
+		}
 	}
 }

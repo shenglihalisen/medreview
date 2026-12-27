@@ -110,13 +110,17 @@ type app struct {
 	lanDLURL    string
 
 	// 预热状态：换素材目录会取消上一轮，免得两轮抢 CPU
-	warmMu     sync.Mutex
-	warmCancel context.CancelFunc
-	warmSeq    int
+	warmMu      sync.Mutex
+	warmCancel  context.CancelFunc
+	warmSeq     int
+	warmWG      sync.WaitGroup // 预热 goroutine + onFinish 流水线的存活计数，Close 等待它们退出
+	warmStageMu sync.Mutex     // 串行化 onFinish 触发的整条预热流水线（重扫不能两条并跑）
+	closing     atomic.Bool    // Close 已开始：禁止再启动新的预热/流水线
 	// warmConc 这次预热要用几个转码并发。0 = 用配置里的 vjobs；
 	// 视频转码与 QC 并行时由启动流程压到 2，免得 ffmpeg 进程总数失控。
 	warmConc int
 
+	closeOnce   sync.Once // Close 整体只做一次（defer / Ctrl+C / 停止按钮 多入口）
 	cleanupOnce sync.Once // 退出清缓存只做一次（defer Close / Ctrl+C / 停止按钮 多个入口）
 
 	openedBrowser atomic.Bool // 启动阶段已经弹过浏览器就不要再弹第二次（跨 goroutine 读写）
@@ -258,7 +262,21 @@ func newApp(cfg appConfig, logs *logRing, logPath string) (*app, error) {
 	// 会抢 ffmpeg，启动阶段反而更慢。
 	a.scanner.onFinish = func() {
 		a.store.invalidate()
+		// 串行化整条流水线：重扫/换根目录时不会同时跑两条抢 warmConc 与 ffmpeg
+		a.warmMu.Lock()
+		if a.closing.Load() {
+			a.warmMu.Unlock()
+			return
+		}
+		a.warmWG.Add(1)
+		a.warmMu.Unlock()
 		go func() {
+			defer a.warmWG.Done()
+			a.warmStageMu.Lock()
+			defer a.warmStageMu.Unlock()
+			if a.closing.Load() {
+				return
+			}
 			// ① 图片转码预热：全库图片逐目录预热（浏览器还没进来就先把缩略图备好）
 			if ids, err := a.store.FolderDescendants(1); err == nil {
 				a.images.WarmFolders(append([]int64{1}, ids...)...)
@@ -275,7 +293,7 @@ func newApp(cfg appConfig, logs *logRing, logPath string) (*app, error) {
 			// 墙钟从「两串之和」变成「取较长者」。
 			// 转码并发压到 2 路：它的活轻了（GPU 编码 ~0.7s vs 软编 2.6s），
 			// 重活是 QC 那边 3 路并发的全片抽帧， ffmpeg 进程总数控制在 5 个以内。
-			a.warmConc = 2
+			a.setWarmConc(2)
 			var wgPar sync.WaitGroup
 			wgPar.Add(1)
 			go func() {
@@ -288,9 +306,9 @@ func newApp(cfg appConfig, logs *logRing, logPath string) (*app, error) {
 			log.Println("并行执行 ④/④ 视频 QC 完成")
 			wgPar.Wait()
 			log.Println("并行执行 ③/④ 视频转码完成")
-			a.warmConc = 0
+			a.setWarmConc(0)
 			// autoclose：硬件测试脚本用 —— QC 全部完成后优雅退出（先落库再退）
-			if a.cfg.autoClose {
+			if a.cfg.autoClose && !a.closing.Load() {
 				log.Println("autoclose: 全部完成，自动退出")
 				go func() {
 					time.Sleep(300 * time.Millisecond)
@@ -303,63 +321,144 @@ func newApp(cfg appConfig, logs *logRing, logPath string) (*app, error) {
 	return a, nil
 }
 
+// setWarmConc 在 warmMu 下写预热并发数（onFinish 回调与 startWarmup 分属不同 goroutine）。
+func (a *app) setWarmConc(n int) {
+	a.warmMu.Lock()
+	a.warmConc = n
+	a.warmMu.Unlock()
+}
+
 // Close 进程退出前的收尾：取消预热、清空临时缓存、释放数据库、清掉整库。
 //
 // 正常返回路径（窗口关闭 / main return）都会走到；被硬杀（关黑窗口/taskkill）
 // 没机会执行 —— 那种情况由 main() 里的**启动兜底 wipeDB** 接住，
 // 所以无论怎么退，桌面都不会留下上一轮的库。
 //
+// 顺序很讲究：
+//  1. 先停 HTTP 服务（Shutdown/Close），别让退出瞬间仍有请求进来写库；
+//  2. 取消并等待预热 / QC / ffmpeg 退出，之后才清缓存 —— 否则 ffmpeg 还在写缓存；
+//  3. 停仪表盘与分享 GC（它们要查库），再落 CSV、关库；
+//  4. 最后清库 / 清凭据 / 清清单（清单保留最后一次写出的那一份）。
+//
 // 清库必须排在 a.db.Close() 之后：句柄没放就删文件，Windows 上删不掉（文件被占用）。
 func (a *app) Close() {
-	a.cleanupTemp()
-	a.warmMu.Lock()
-	if a.warmCancel != nil {
-		a.warmCancel()
-		a.warmCancel = nil
-	}
-	a.warmMu.Unlock()
-	// BUG-5：AI 进程池（3 个常驻 qcai worker，各约 120MB）必须显式关闭，
-	// 不能靠 stdin EOF 自然退出。svc 在同包的 qcmanager.go 里持有（不改那个文件），
-	// QCService.Close 的实现写在 qc/ai.go，这里只管调用。
-	if a.qc != nil {
-		a.qc.Cancel()
-		if a.qc.svc != nil {
-			a.qc.svc.Close()
+	a.closeOnce.Do(func() {
+		// 1) 标记退出并取消预热；closing 与 warmWG.Add 共用 warmMu，之后不会再有新 Add。
+		a.warmMu.Lock()
+		a.closing.Store(true)
+		if a.warmCancel != nil {
+			a.warmCancel()
+			a.warmCancel = nil
 		}
-	}
-	// 仪表盘推送循环必须**先停**再关库：它的区块计算要查库，不先停就会在
-	// db.Close() 之后继续算，把 "sql: database is closed" 刷进日志 ——
-	// 看着像故障，其实是退出时正常收尾。
-	if a.h != nil {
-		a.h.dash.Stop()
-		a.h.stopShareGC()
-	}
-	if a.db != nil {
-		// 先落 CSV 再关库：库一关就查不动 review 了，而这份 CSV 是标记唯一的去处。
-		exportReviewCSV(reviewCSVMakePath(a.cfg.dbPath, a.cfg.csvPath), a.db)
-		_ = a.db.Close()
-	}
-	// 「已完成全部」引子：勾过就清理密码与审阅数据；没勾不动。
-	if sessionDone(a.cfg.dbPath) {
-		authPath := ""
-		if a.h != nil {
-			authPath = a.h.authCfg.UsersPath
-		}
-		cleanupCompletedSession(a.cfg, authPath)
-	} else {
-		// 旧机制兜底：临时超管（users.json 标了 ephemeral）退出即删
-		cleanupEphemeralAuth(a.h)
-	}
+		a.warmMu.Unlock()
 
-	// 退出清库：默认的临时库（没显式写 -db）连 medreview.db / -wal / -shm 一起删；
-	// 显式指定了 -db 的不删，跨重启保留（审阅记录和历史批注名都在里面）。
-	if !a.cfg.dbExplicit {
-		wipeDB(a.cfg.dbPath)
+		// 2) 先停 HTTP 服务：listener 与 server 一起放掉，不再接新请求。
+		a.netMu.Lock()
+		srv, ln := a.srv, a.ln
+		a.srv, a.ln = nil, nil
+		a.netMu.Unlock()
+		if srv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = srv.Shutdown(ctx)
+			cancel()
+			_ = srv.Close()
+		}
+		if ln != nil {
+			_ = ln.Close()
+		}
+
+		// 仪表盘推送循环必须**先停**再关库：它的区块计算要查库，不先停就会在
+		// db.Close() 之后继续算，把 "sql: database is closed" 刷进日志。
+		if a.h != nil {
+			a.h.dash.Stop()
+			a.h.stopShareGC()
+		}
+
+		// 3) 等预热 / QC / ffmpeg 退出后再清临时缓存，避免与 ffmpeg 抢写缓存目录。
+		waitWGTimeout(&a.warmWG, 5*time.Second)
+		// BUG-5：AI 进程池（3 个常驻 qcai worker，各约 120MB）必须显式关闭，
+		// 不能靠 stdin EOF 自然退出。svc 在同包的 qcmanager.go 里持有（不改那个文件），
+		// QCService.Close 的实现写在 qc/ai.go，这里只管调用。
+		if a.qc != nil {
+			a.qc.Cancel()
+			a.waitQCIdle(5 * time.Second)
+			if a.qc.svc != nil {
+				a.qc.svc.Close()
+			}
+		}
+		a.cleanupTemp()
+		if a.db != nil {
+			// 先落 CSV 再关库：库一关就查不动 review 了，而这份 CSV 是标记唯一的去处。
+			exportReviewCSV(reviewCSVMakePath(a.cfg.dbPath, a.cfg.csvPath), a.db)
+			_ = a.db.Close()
+		}
+		// 「已完成全部」引子：勾过就清理密码与审阅数据；没勾不动。
+		if sessionDone(a.cfg.dbPath) {
+			authPath := ""
+			if a.h != nil {
+				authPath = a.h.authCfg.UsersPath
+			}
+			cleanupCompletedSession(a.cfg, authPath)
+		} else {
+			// 旧机制兜底：临时超管（users.json 标了 ephemeral）退出即删
+			cleanupEphemeralAuth(a.h)
+		}
+
+		// 退出清库：默认的临时库（没显式写 -db）连 medreview.db / -wal / -shm 一起删；
+		// 显式指定了 -db 的不删，跨重启保留（审阅记录和历史批注名都在里面）。
+		if !a.cfg.dbExplicit {
+			wipeDB(a.cfg.dbPath)
+		}
+		// 退出清理程序自己生成的临时清单：保留最后一次 writeManifest 写出的那一份，
+		// 其余旧清单删掉。只动程序工作目录里符合我们命名模式的文件。
+		cleanupManifestsOnExit(currentManifestPath())
+	})
+}
+
+// waitWGTimeout 有界等待 WaitGroup：退出时不能无限卡在子进程上。
+func waitWGTimeout(wg *sync.WaitGroup, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Println("等待后台预热退出超时，继续清理")
 	}
-	// 退出清理程序自己生成的临时清单：只保留最后写出的一份，其余旧清单删掉
-	// （用户 2026-10-10 要求：最终只留一份 CSV，关闭后自动清理其余）。
-	// 只动程序工作目录里符合我们命名模式的文件，绝不碰用户导出目录里的东西。
-	cleanupManifestsOnExit("")
+}
+
+// waitQCIdle 等 QCManager 的信号量排空，确认在飞的 QC / ffmpeg 已退出。
+// QCManager.sem 容量 3，每个 QC worker 占一个令牌并在 defer 里归还。
+func (a *app) waitQCIdle(timeout time.Duration) {
+	if a.qc == nil || a.qc.sem == nil {
+		return
+	}
+	total := cap(a.qc.sem)
+	deadline := time.Now().Add(timeout)
+	acquired := 0
+loop:
+	for acquired < total {
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			log.Println("等待 QC 退出超时，继续清理")
+			break
+		}
+		timer := time.NewTimer(remain)
+		select {
+		case a.qc.sem <- struct{}{}:
+			acquired++
+			timer.Stop()
+		case <-timer.C:
+			log.Println("等待 QC 退出超时，继续清理")
+			timer.Stop()
+			break loop
+		}
+	}
+	for i := 0; i < acquired; i++ {
+		<-a.qc.sem
+	}
 }
 
 // ---------------------------------------------------------------- 绑定端口与地址
@@ -627,10 +726,11 @@ func (a *app) serveBackground() {
 	if a.srv != nil {
 		return // 已经在服务了（重复调用多半是配置重绑定后又调了一次）
 	}
-	a.srv = a.server()
 	ln := a.ln
+	srv := a.server()
+	a.srv = srv
 	go func() {
-		if err := a.srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("服务退出: %v", err)
 		}
 	}()
@@ -661,6 +761,10 @@ func (a *app) serveNow() error {
 // 换素材目录会先取消上一轮，免得两轮抢 CPU。
 func (a *app) startWarmup() {
 	a.warmMu.Lock()
+	if a.closing.Load() {
+		a.warmMu.Unlock()
+		return
+	}
 	if a.warmCancel != nil {
 		a.warmCancel()
 	}
@@ -668,19 +772,15 @@ func (a *app) startWarmup() {
 	a.warmCancel = cancel
 	a.warmSeq++
 	seq := a.warmSeq
-	a.warmMu.Unlock()
-
-	// 并发数：默认按核数与「前台预留」自动算（warmWorkers），不再硬用 -vjobs 的
-	// 固定 3 —— 3 在 8 核上配合不限线程的 ffmpeg 会把机器打满，网页请求全被拖慢。
-	// 用户显式传了 -vjobs（>0）才尊重他的值。
 	conc := warmWorkers(a.cfg.vjobs)
-	a.warmMu.Lock()
 	if a.warmConc > 0 {
 		conc = a.warmConc
 	}
+	a.warmWG.Add(1)
 	a.warmMu.Unlock()
 
 	go func() {
+		defer a.warmWG.Done()
 		a.videos.WarmUp(ctx, conc)
 		if ctx.Err() != nil {
 			return // 被下一轮取代了，不报"就绪"
@@ -828,9 +928,10 @@ func (a *app) Rebind(addr string) error {
 
 	// 立刻把服务重新挂起来，不用等外部调用
 	if a.srv == nil {
-		a.srv = a.server()
+		srv := a.server()
+		a.srv = srv
 		go func() {
-			if err := a.srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 				log.Printf("服务退出: %v", err)
 			}
 		}()

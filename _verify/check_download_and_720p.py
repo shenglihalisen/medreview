@@ -370,6 +370,7 @@ def main():
                                   '-db', 'v.db', '-cache', CACHE] + extra,
                                  cwd=RUN, stdout=lf, stderr=subprocess.STDOUT)
             PROC = q
+            p = q  # 关键：更新局部 p，finally / 下次 restart 才会停掉最新实例
             up = False
             for _ in range(120):
                 if q.poll() is not None:
@@ -435,7 +436,6 @@ def main():
         lf3.flush()
         check('第二个实例因端口被占而退出', rc == 1, 'rc=%s' % rc)
         check('它退出前没有删掉正在跑的缓存', os.path.exists(guard))
-        p = None
     finally:
         if p is not None:
             lf.flush()

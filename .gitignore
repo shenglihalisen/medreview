@@ -41,7 +41,6 @@ _verify/**
 medreview-hwtest.zip
 bench-report.txt
 qc-test-log*
-使用说明.txt
 qc-bench.bat
 gen_bench.py
 compare_qc.py

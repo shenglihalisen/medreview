@@ -16,13 +16,12 @@ package main
 //
 // 释放策略与 ffmpeg 一致：
 //   - 目标 %LocalAppData%\medreview\tools\imagemagick\（多个 exe 副本共用一份）；
-//   - 只在「文件缺失或大小对不上」时才释放（内置版本更新后大小会变，自动重释）；
-//   - 先写 .part 再 rename，防止半截文件被并发实例当成品用；
+//   - 只在「文件缺失或大小 / SHA256 对不上」时才释放（内容变化自动重释）；
+//   - 先写唯一 .part 再 rename，防止半截文件被并发实例当成品用；
 //   - 释放失败不致命：返回空串，findTool 继续走磁盘 tools/ 与 PATH 兜底。
 
 import (
 	"embed"
-	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -73,25 +72,26 @@ func embeddedMagickDir() string {
 	return magickPath
 }
 
-// checkMagickEmbedded 检查目标目录里每个文件是否齐全且大小与内嵌版本一致。
+// checkMagickEmbedded 检查目标目录里每个文件是否齐全且大小 + SHA256 与内嵌版本一致。
 func checkMagickEmbedded(dir string) (bool, int64) {
 	var total int64
 	need := false
 	for _, name := range magickEmbeddedFiles {
-		data, err := fs.Stat(magickEmbed, "tools/imagemagick/"+name)
+		embedPath := "tools/imagemagick/" + name
+		data, err := fs.Stat(magickEmbed, embedPath)
 		if err != nil {
 			return true, 0 // 内嵌资源本身读不到，按需要释放处理（会报错出来）
 		}
 		total += data.Size()
-		st, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || st.Size() != data.Size() {
+		sum, err := embeddedSum(magickEmbed, embedPath)
+		if err != nil || !cacheMatches(filepath.Join(dir, name), data.Size(), sum) {
 			need = true
 		}
 	}
 	return need, total
 }
 
-// extractMagickEmbedded 把内嵌的 exe 与配置释放到 dir（.part + rename 原子落盘）。
+// extractMagickEmbedded 把内嵌的 exe 与配置释放到 dir（唯一 .part + rename 原子落盘）。
 func extractMagickEmbedded(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -101,19 +101,10 @@ func extractMagickEmbedded(dir string) error {
 		if err != nil {
 			return err
 		}
-		tmp := filepath.Join(dir, name+".part")
-		dst := filepath.Join(dir, name)
-		if err := copyToFile(src, tmp); err != nil {
-			src.Close()
-			os.Remove(tmp)
-			return fmt.Errorf("写 %s: %w", tmp, err)
-		}
+		werr := writeFileAtomic(filepath.Join(dir, name), src, 0o644)
 		src.Close()
-		// Windows 允许覆盖 rename 前先删旧文件（rename 不能覆盖已存在文件）
-		os.Remove(dst)
-		if err := os.Rename(tmp, dst); err != nil {
-			os.Remove(tmp)
-			return fmt.Errorf("就位 %s: %w", dst, err)
+		if werr != nil {
+			return werr
 		}
 	}
 	return nil

@@ -5,14 +5,14 @@ package main
 // 内嵌工具释放器（Linux / macOS 共用）：把 embed.FS 里的工具写到用户缓存目录，
 // 返回目录路径；失败返回空串，findTool 会继续走 PATH 兜底。
 //
-// 与 Windows 版同策略：只按大小比对（内置版本更新后大小会变，自动重释）；
-// 先写 .part 再 rename，避免半截文件被并发实例当成品。
-// Unix 平台额外一步：内嵌文件没有执行位，释放后必须 chmod 0755。
+// 与 Windows 版同策略：按大小 + SHA256 双重校验（同尺寸内容变化也能识别并自动重释）；
+// 用 os.CreateTemp 唯一临时文件再 rename，避免并发实例互相踩到半截文件。
+// Unix 平台额外一步：内嵌文件没有执行位，释放与缓存命中时都要确保 0755。
 
 import (
 	"embed"
-	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,28 +44,20 @@ func extractEmbedded(fsys embed.FS, srcDir string) string {
 			continue
 		}
 		target := filepath.Join(dst, name)
-		if st, err := os.Stat(target); err == nil && st.Size() == info.Size() {
+		sum, err := embeddedSum(fsys, path.Join(srcDir, name))
+		if err == nil && cacheMatches(target, info.Size(), sum) {
 			src.Close()
+			// 缓存命中同样要保证执行位（历史缓存或外部拷贝可能丢了 0755）
+			if err := os.Chmod(target, 0o755); err != nil {
+				log.Printf("内嵌工具 %s 补执行位失败: %v", target, err)
+			}
 			continue
 		}
-		tmp := target + ".part"
-		out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-		if err != nil {
-			src.Close()
-			continue
-		}
-		_, cpErr := io.Copy(out, src)
-		closeErr := out.Close()
+		werr := writeFileAtomic(target, src, 0o755)
 		src.Close()
-		if cpErr != nil || closeErr != nil {
-			os.Remove(tmp)
-			continue
+		if werr != nil {
+			log.Printf("释放内嵌工具 %s 失败: %v", target, werr)
 		}
-		if err := os.Rename(tmp, target); err != nil {
-			os.Remove(tmp)
-			continue
-		}
-		_ = os.Chmod(target, 0o755)
 	}
 	return dst
 }

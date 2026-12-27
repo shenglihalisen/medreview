@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -161,4 +163,58 @@ func listCSVs(t *testing.T, dir string) []string {
 		}
 	}
 	return out
+}
+
+// A6：并发 /api/zip 与 /api/copy 都会调 writeManifest，绝不能互相删掉刚写的文件，
+// 也不能用固定 .tmp 互相截断；最终目录里始终只有一份固定名清单。
+func TestWriteManifestConcurrentAtomic(t *testing.T) {
+	dir := chdirTemp(t)
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		g := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				content := fmt.Sprintf("批次-%d-%d", g, i)
+				if p := writeManifest([]byte(content)); p == "" {
+					t.Errorf("writeManifest 失败: %s", content)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	csvs := listCSVs(t, dir)
+	if len(csvs) != 1 || filepath.Base(csvs[0]) != manifestFileName {
+		names := []string{}
+		for _, c := range csvs {
+			names = append(names, filepath.Base(c))
+		}
+		t.Fatalf("并发写后应只剩一份固定名清单，实际 %v", names)
+	}
+	b, err := os.ReadFile(csvs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(b), "批次-") {
+		t.Fatalf("留下的清单内容不是本程序写出的完整内容: %q", string(b))
+	}
+	if got := currentManifestPath(); got != csvs[0] {
+		t.Fatalf("currentManifestPath 未记录最后写出的清单: got=%q want=%q", got, csvs[0])
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ".打包清单-*.tmp"))
+	if len(leftovers) != 0 {
+		t.Fatalf("残留临时清单文件: %v", leftovers)
+	}
+	// 退出清理必须保留最后一次写出的那一份，并删掉旧版时间戳残留
+	writeFileIn(t, dir, "打包清单_20260101-120000.csv", "旧的")
+	cleanupManifestsOnExit(currentManifestPath())
+	if _, err := os.Stat(csvs[0]); err != nil {
+		t.Fatalf("退出清理把最后一份清单删了: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "打包清单_20260101-120000.csv")); !os.IsNotExist(err) {
+		t.Fatal("退出清理没删掉旧版带时间戳清单")
+	}
 }

@@ -296,7 +296,8 @@ select, input[type=text] {
 /* ---------- 灯箱 ---------- */
 #lightbox {
   position: fixed; inset: 0; background: rgba(20,22,26,.92); display: none;
-  z-index: 100; flex-direction: column;
+  /* 高于竖屏 .p-bottombar(440) 与 #rotate-gate(480)，低于 #name-gate(500) */
+  z-index: 490; flex-direction: column;
 }
 #lightbox.on { display: flex; }
 .lb-top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; color: #fff; }
@@ -412,7 +413,7 @@ html.is-phone .lb-guides-panel { right: 8px; top: 50px; min-width: 124px; }
 .lb-pager #lb-orig { width: auto; padding: 0 14px; font-size: 13px; white-space: nowrap; }
 
 /* ---------- 弹窗 ---------- */
-#modal { position: fixed; inset: 0; background: rgba(20,22,26,.5); display: flex; z-index: 200; align-items: center; justify-content: center; opacity: 0; visibility: hidden; transition: opacity .15s ease-out, visibility .15s; }
+#modal { position: fixed; inset: 0; background: rgba(20,22,26,.5); display: flex; z-index: 490; align-items: center; justify-content: center; opacity: 0; visibility: hidden; transition: opacity .15s ease-out, visibility .15s; }
 #modal.on { opacity: 1; visibility: visible; transition: opacity .18s ease-out, visibility .18s; }
 .modal-box { background: #fff; border-radius: 10px; width: 620px; max-width: 92vw; max-height: 84vh; display: flex; flex-direction: column; overflow: hidden; transform: translateY(8px) scale(.96); transition: transform .15s ease-out; }
 #modal.on .modal-box { transform: translateY(0) scale(1); transition: transform .18s cubic-bezier(.2,.8,.3,1); }
@@ -441,7 +442,7 @@ kbd { background: #f0f2f5; border: 1px solid var(--border-strong); border-bottom
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(6px);
   background: rgba(20,22,26,.9); color: #fff; padding: 8px 18px; border-radius: 18px;
-  font-size: 13px; z-index: 300; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none;
+  font-size: 13px; z-index: 600; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none;
 }
 .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -700,3 +701,8 @@ html.is-phone.portrait .lb-side button {
   min-width: 48px; min-height: 44px;
 }
 html.is-phone.portrait .lb-side .kbd { display: none; }
+
+/* 灯箱 / 弹窗 / 名字门禁打开时（app.js 的 syncOverlayClass 打标），
+   竖屏底部操作条与旋转提示条彻底让位，杜绝按钮被遮挡或穿透点击。 */
+body.overlay-open #rotate-gate,
+body.overlay-open .p-bottombar { display: none !important; }

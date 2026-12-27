@@ -223,8 +223,10 @@ def main():
                     return -1
 
             if ready:
-                no_auth = status('/api/export')
-                with_auth = status('/api/export', 'mr_dl=' + fixed_token)
+                # /api/export 需要 folder 参数（zip.go:237 缺参会 400）；
+                # 带 folder=1 才能区分「鉴权通过」与「缺参数」，避免把 400 误判为失败。
+                no_auth = status('/api/export?folder=1')
+                with_auth = status('/api/export?folder=1', 'mr_dl=' + fixed_token)
                 check('不带口令时 /api/export 被拒', no_auth in (401, 403),
                       'HTTP %d' % no_auth)
                 check('固定 -token 在端口上真实生效', with_auth == 200,

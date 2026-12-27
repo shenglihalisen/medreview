@@ -26,6 +26,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 // manifestFileName 是打包清单的固定文件名。
@@ -39,23 +41,83 @@ const manifestFileName = "打包清单.csv"
 // （打包清单_20060102-150405.csv）。它们要被清掉，但只清程序自己生成的。
 const legacyManifestPrefix = "打包清单_"
 
-// writeManifest 写清单到程序工作目录：**先清掉旧的，再写新的**，
-// 保证任意时刻程序目录里最多只有一份清单。
+// manifestMu 串行化「清旧清单 + 原子替换新清单 + 退出清理」：
+// 并发 /api/zip 与 /api/copy 若各自先删再写，会互相把对方刚写好的清单删掉。
+var manifestMu sync.Mutex
+
+// lastManifestPath 记住最后一次成功写出的清单路径，退出清理据此保留它。
+var lastManifestPath string
+
+// atomicReplace 把已写完并 Close 的 tmp 原子替换到 dst。
+// Windows 上杀软/Defender 可能短暂持有刚创建的 tmp 句柄，MoveFileExW 会偶发
+// "Access is denied"；短暂退避重试即可消除这种瞬时失败。
+func atomicReplace(tmp, dst string) error {
+	var err error
+	for i := 0; i < 12; i++ {
+		if err = os.Rename(tmp, dst); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(10*(i+1)) * time.Millisecond)
+	}
+	return err
+}
+
+// currentManifestPath 返回最后一次成功写出的清单路径（未写过则空串）。
+func currentManifestPath() string {
+	manifestMu.Lock()
+	defer manifestMu.Unlock()
+	return lastManifestPath
+}
+
+// writeManifest 写清单到程序工作目录：**清掉旧清单 → 唯一临时文件原子替换**，
+// 保证任意时刻程序目录里最多只有一份清单，且并发写不会互相删。
 //
 // 返回实际写出的路径；失败时返回空串（调用方据此决定要不要报错）。
 func writeManifest(mb []byte) string {
+	manifestMu.Lock()
+	defer manifestMu.Unlock()
 	dir, err := os.Getwd()
 	if err != nil {
 		log.Printf("取工作目录失败，写清单跳过: %v", err)
 		return ""
 	}
-	cleanupManifestFiles(dir)
+	cleanupManifestFilesLocked(dir)
 
 	name := filepath.Join(dir, manifestFileName)
-	if err := os.WriteFile(name, mb, 0o644); err != nil {
+	// 唯一临时文件 + Sync + Close 后再 Rename：避免并发写共享 .tmp、避免半截 CSV。
+	f, err := os.CreateTemp(dir, ".打包清单-*.tmp")
+	if err != nil {
 		log.Printf("写打包清单失败: %v", err)
 		return ""
 	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(mb); err != nil {
+		_ = f.Close()
+		log.Printf("写打包清单失败: %v", err)
+		return ""
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		log.Printf("写打包清单失败: %v", err)
+		return ""
+	}
+	if err := f.Close(); err != nil {
+		log.Printf("写打包清单失败: %v", err)
+		return ""
+	}
+	_ = os.Chmod(tmp, 0o644)
+	if err := atomicReplace(tmp, name); err != nil {
+		log.Printf("写打包清单失败: %v", err)
+		return ""
+	}
+	ok = true
+	lastManifestPath = name
 	log.Printf("打包清单: %s", name)
 	return name
 }
@@ -70,6 +132,13 @@ func writeManifest(mb []byte) string {
 //   - 不碰任何不匹配上述模式的文件；
 //   - 不碰用户自己改名过的 CSV。
 func cleanupManifestFiles(dir string) {
+	manifestMu.Lock()
+	defer manifestMu.Unlock()
+	cleanupManifestFilesLocked(dir)
+}
+
+// cleanupManifestFilesLocked 调用方必须持有 manifestMu。
+func cleanupManifestFilesLocked(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -97,6 +166,8 @@ func cleanupManifestFiles(dir string) {
 // 保留**最后一次写出的那一份**（keepPath 为空时全清）。这样用户关掉程序后
 // 目录里既没有堆积，也不会把他刚打包出来的最终清单弄丢。
 func cleanupManifestsOnExit(keepPath string) {
+	manifestMu.Lock()
+	defer manifestMu.Unlock()
 	dir, err := os.Getwd()
 	if err != nil {
 		return
@@ -134,6 +205,10 @@ func cleanupManifestsOnExit(keepPath string) {
 		}
 	}
 	if n > 0 {
-		log.Printf("退出清理: 删除 %d 份旧清单（保留 %s）", n, filepath.Base(keep))
+		label := "无"
+		if keepPath != "" {
+			label = filepath.Base(keepPath)
+		}
+		log.Printf("退出清理: 删除 %d 份旧清单（保留 %s）", n, label)
 	}
 }

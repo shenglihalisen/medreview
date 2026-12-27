@@ -181,7 +181,7 @@ func runWails(a *app) {
 			LogPath:     st.LogPath,
 			Logs:        a.logs,
 			OpenBrowser: openBrowser,
-			Shutdown:    func() { os.Exit(0) },
+			Shutdown:    func() { a.Close(); os.Exit(0) },
 		})
 		return
 	}

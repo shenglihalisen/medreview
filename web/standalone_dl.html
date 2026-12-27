@@ -41,6 +41,19 @@ html, body {
 #app { display: flex; height: 100vh; height: 100dvh; overflow: hidden; }
 
 /* ---------- 侧边目录树 ---------- */
+/* 侧栏「已完成全部」勾选框 */
+.side-done {
+  padding: 8px 12px 6px; border-bottom: 1px solid var(--border); background: var(--panel);
+}
+.side-done-chk {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; color: var(--text-dim); cursor: pointer; user-select: none;
+}
+.side-done-chk input { accent-color: var(--primary); }
+.side-done-tip {
+  margin: 3px 0 0 20px; font-size: 11px; color: var(--text-faint); line-height: 1.5;
+}
+
 #sidebar {
   width: 300px;
   min-width: 220px;
@@ -291,7 +304,8 @@ select, input[type=text] {
 /* ---------- 灯箱 ---------- */
 #lightbox {
   position: fixed; inset: 0; background: rgba(20,22,26,.92); display: none;
-  z-index: 100; flex-direction: column;
+  /* 高于竖屏 .p-bottombar(440) 与 #rotate-gate(480)，低于 #name-gate(500) */
+  z-index: 490; flex-direction: column;
 }
 #lightbox.on { display: flex; }
 .lb-top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; color: #fff; }
@@ -320,6 +334,13 @@ select, input[type=text] {
 .lb-dirt-layer {
   position: absolute; inset: 0; pointer-events: none; z-index: 1;
   transform-origin: center center; will-change: transform;
+}
+/* 转码不了时的回退说明：播放器上方一行小字，让人知道看到的是原文件 */
+.lb-fallback-note {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 3;
+  padding: 6px 10px; font-size: 12px; line-height: 1.5;
+  color: #ffe9b0; background: rgba(90,60,0,.72);
+  text-align: center; pointer-events: none;
 }
 /* 镜头脏污框：半透明红色描边 */
 .lb-dirt {
@@ -400,7 +421,7 @@ html.is-phone .lb-guides-panel { right: 8px; top: 50px; min-width: 124px; }
 .lb-pager #lb-orig { width: auto; padding: 0 14px; font-size: 13px; white-space: nowrap; }
 
 /* ---------- 弹窗 ---------- */
-#modal { position: fixed; inset: 0; background: rgba(20,22,26,.5); display: flex; z-index: 200; align-items: center; justify-content: center; opacity: 0; visibility: hidden; transition: opacity .15s ease-out, visibility .15s; }
+#modal { position: fixed; inset: 0; background: rgba(20,22,26,.5); display: flex; z-index: 490; align-items: center; justify-content: center; opacity: 0; visibility: hidden; transition: opacity .15s ease-out, visibility .15s; }
 #modal.on { opacity: 1; visibility: visible; transition: opacity .18s ease-out, visibility .18s; }
 .modal-box { background: #fff; border-radius: 10px; width: 620px; max-width: 92vw; max-height: 84vh; display: flex; flex-direction: column; overflow: hidden; transform: translateY(8px) scale(.96); transition: transform .15s ease-out; }
 #modal.on .modal-box { transform: translateY(0) scale(1); transition: transform .18s cubic-bezier(.2,.8,.3,1); }
@@ -412,11 +433,24 @@ html.is-phone .lb-guides-panel { right: 8px; top: 50px; min-width: 124px; }
 .browse-list li:hover { background: var(--primary-soft); }
 .browse-list li .p { color: var(--text-faint); font-size: 12px; }
 .hint { color: var(--text-dim); font-size: 12px; line-height: 1.7; }
+.hint .sub { color: var(--text-faint); margin-top: 6px; }
+/* 分享链接弹窗里的「输入框 + 复制按钮」一行排布 */
+.share-link-row { display: flex; gap: 8px; margin-top: 10px; }
+.share-link-row input {
+  flex: 1; min-width: 0; padding: 7px 10px; font-size: 13px;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: #fafbfc; color: var(--text);
+}
+/* 生成前选失效方式：下拉 + 数字 + 单位 一行 */
+.share-cfg { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.share-cfg select { max-width: 260px; }
+.share-num { width: 80px; padding: 7px 10px; font-size: 13px;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: #fafbfc; color: var(--text); }
+.share-unit { color: var(--text-dim); font-size: 13px; }
 kbd { background: #f0f2f5; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font: 12px/1.6 Consolas, monospace; }
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(6px);
   background: rgba(20,22,26,.9); color: #fff; padding: 8px 18px; border-radius: 18px;
-  font-size: 13px; z-index: 300; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none;
+  font-size: 13px; z-index: 600; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none;
 }
 .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -424,7 +458,10 @@ kbd { background: #f0f2f5; border: 1px solid var(--border-strong); border-bottom
 #name-gate {
   position: fixed; inset: 0; background: rgba(20,22,26,.5); display: flex;
   opacity: 0; visibility: hidden; transition: opacity .15s ease-out, visibility .15s;
-  z-index: 400; align-items: center; justify-content: center;
+  /* 2026-10-10 修复：登记遮罩必须是最顶层。竖屏 #toolbar 是 sticky(z-430)、
+     #rotate-gate 是 fixed(z-480)，若这里低于它们，头部按钮会穿透遮罩叠到登记框上。
+     入场模态应盖住一切，故取 500（高于 480/430）。 */
+  z-index: 500; align-items: center; justify-content: center;
 }
 #name-gate.on { opacity: 1; visibility: visible; transition: opacity .18s ease-out, visibility .18s; }
 .ng-box { background: #fff; border-radius: 10px; width: 420px; max-width: 92vw; padding: 22px 24px; box-shadow: 0 8px 30px rgba(0,0,0,.2); transform: translateY(8px) scale(.96); transition: transform .15s ease-out; }
@@ -436,17 +473,40 @@ kbd { background: #f0f2f5; border: 1px solid var(--border-strong); border-bottom
 #name-hist { max-width: 132px; flex-shrink: 0; }
 #name-ok { width: 100%; min-height: 40px; }
 
-/* ---------- 竖屏遮罩（只在手机版 + 竖屏时出现） ---------- */
+/* ---------- 竖屏提示条（手机版 + 竖屏时出现，可关闭，不锁死） ----------
+   2026-10-10：原先是「请横屏使用」的全屏硬遮罩（position:fixed; inset:0;
+   z-index:500），竖屏进不去。设计见 docs/design/mobile-portrait.md：
+   横屏仍是主推，但竖屏**允许使用**，只在顶部给一条可关闭的轻提示。
+   —— 锁死竖屏等于把单手竖握的用户挡在门外，而下面的竖屏布局已经能用了。 */
+/* 竖屏提示条的实际高度用变量声明一次，JS 侧也从 CSS 读它 ——
+   之前 JS 硬编码 34px、#app 也硬编码 34px，而 CSS 实际约 38px（还没算
+   刘海安全区），三处各写各的必然对不上，表现为顶部工具栏被提示条压住一小截。
+   单一来源 = --gate-h。 */
 #rotate-gate { display: none; }
 html.is-phone #rotate-gate {
-  position: fixed; inset: 0; z-index: 500; background: var(--bg);
-  display: flex; align-items: center; justify-content: center; text-align: center;
+  position: fixed; top: 0; left: 0; right: 0; z-index: 480;
+  display: flex; align-items: center; gap: 8px;
+  height: var(--gate-h);
+  padding: 0 10px;
+  background: rgba(40,40,46,.92); color: var(--text-dim);
+  font-size: 12.5px; line-height: 1.4;
+  border-bottom: 1px solid var(--line);
 }
 html.is-phone:not(.portrait) #rotate-gate { display: none; }
-.rotate-box { color: var(--text-dim); }
-.rotate-icon { width: 88px; height: 55px; color: var(--primary); }
-.rotate-box p { margin: 14px 0 0; font-size: 18px; font-weight: 600; color: var(--text); }
-.rotate-box p.sub { margin: 6px 0 0; font-size: 13px; font-weight: 400; color: var(--text-faint); }
+/* 关掉之后就彻底消失，别再占空间 */
+#rotate-gate[hidden] { display: none !important; }
+.rotate-box { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rotate-icon { width: 22px; height: 22px; flex: 0 0 auto; color: var(--primary); }
+/* 竖屏下不再摆一个巨大的“请横屏使用”，改成一行小字 */
+.rotate-box p { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.rotate-box p.sub { display: none; }
+.rotate-dismiss {
+  margin-left: auto; flex: 0 0 auto;
+  background: transparent; border: 1px solid var(--line);
+  color: var(--text-dim); border-radius: 6px;
+  font-size: 12px; padding: 4px 9px; cursor: pointer;
+}
+.rotate-dismiss:active { background: var(--panel); }
 
 /* ---------- 工具栏「更多」收纳 ---------- */
 /* 桌面：display:contents 让子按钮直接参与工具栏 flex，顺序与从前完全一致 */
@@ -458,7 +518,14 @@ html.is-phone:not(.portrait) #rotate-gate { display: none; }
    判定由 <head> 里的内联脚本完成，与窗口宽度无关。
    桌面完全不受这一段影响。
    ============================================================ */
-html.is-phone { --acks-h: 44px; }
+html.is-phone {
+  --acks-h: 44px;
+  /* 竖屏顶部提示条高度：6(top)+22(图标)+6(bottom)+ 刘海安全区。
+     #app 的 padding-top 与 #toolbar 的 sticky top 都读它，别再各写各的。 */
+  --gate-h: calc(34px + env(safe-area-inset-top, 0px));
+  /* 竖屏底部操作条高度：8(top) + 44(按钮) + 8(bottom) + Home 指示条 */
+  --bar-h: calc(60px + env(safe-area-inset-bottom, 0px));
+}
 
 /* 侧栏常驻、变窄（不做抽屉、不做汉堡） */
 html.is-phone #sidebar { width: clamp(132px, 26vw, 200px); min-width: 132px; flex-shrink: 0; }
@@ -492,6 +559,13 @@ html.is-phone #dl-bar .btn { flex: 1 1 45%; min-height: 40px; }
 html.is-phone .card .acts button { font-size: 17px; }
 html.is-phone .card .bar { font-size: 12px; }
 html.is-phone #grid-wrap { padding: 8px; }
+/* 手机上「○ 不确定」原本被限宽到 26px（.mid 是三个标记按钮之一），
+   手指点不中。竖屏是单手操作、按钮要够大 —— 三个一律等宽。
+   （这一条放在手机段，横竖屏都受益：26px 低于 44px 触控标准，横屏同样难点。） */
+html.is-phone .card .acts .mid {
+  flex: 1 1 0;
+  min-width: 44px;
+}
 
 /* 灯箱：安全区避让 + 更窄的两侧留白 */
 html.is-phone .lb-body { padding: 0 84px; }
@@ -511,6 +585,135 @@ html.is-phone .modal-foot { padding-bottom: calc(12px + env(safe-area-inset-bott
 html.is-phone #name-gate { align-items: flex-start; }
 html.is-phone .ng-box { width: 100%; max-width: 100%; margin-top: max(12vh, 48px); border-radius: 10px; }
 html.is-phone #name-ok { min-height: 44px; }
+
+/* ============================================================
+   手机竖屏（html.is-phone.portrait）—— portrait-first
+
+   2026-10-10 落地 docs/design/mobile-portrait.md。
+   原则（照设计文档）：
+   - 横屏仍是主推、**完全不动**（保住 MOBILE_CHECKLIST 已验收项）；
+   - 竖屏允许使用，顶部只给一条可关闭的软提示，不锁死；
+   - 纯前端（CSS 重排 + 少量 JS），复用文件树/卡片/灯箱/标记逻辑。
+
+   本段全部带 `.portrait` 限定，横屏不会命中任何一条。
+   ============================================================ */
+
+/* 竖屏：顶部让出提示条的高度。用 CSS 变量（由 #rotate-gate 那条规则声明
+   实际高度），不要在这里硬编码数字 —— 之前 JS 34px / #app 34px / CSS 实际
+   38px 三处不一致，顶部工具栏会被压掉一小截。 */
+html.is-phone.portrait #app { padding-top: var(--gate-h, 34px); }
+/* 提示条关掉后不留空隙 */
+html.is-phone.portrait.no-gate #app { padding-top: 0; }
+
+/* --- 4.2 文件树抽屉 --- */
+html.is-phone.portrait #sidebar {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 470;
+  width: min(78vw, 300px); min-width: 0;
+  transform: translateX(-100%);
+  transition: transform .22s ease;
+  box-shadow: 2px 0 18px rgba(0,0,0,.5);
+  padding-top: env(safe-area-inset-top);
+}
+html.is-phone.portrait.drawer-open #sidebar { transform: translateX(0); }
+/* 抽屉打开时的半透明遮罩：点它关闭 */
+html.is-phone.portrait .drawer-mask {
+  position: fixed; inset: 0; z-index: 460;
+  background: rgba(0,0,0,.5);
+}
+html.is-phone.portrait:not(.drawer-open) .drawer-mask { display: none; }
+
+/* --- 4.1 顶部栏 --- */
+html.is-phone.portrait #toolbar {
+  /* top 必须等于提示条高度：提示条是 fixed（z-index 480）且工具栏是 sticky
+     （430），不这样顶上去，滚动时工具栏会从提示条下面穿过去、被盖住一半。 */
+  position: sticky; top: var(--gate-h, 34px); z-index: 430;
+  padding: 6px 10px;
+  gap: 8px;
+}
+/* 关掉提示条（.no-gate）后吸顶偏移必须归零：否则滚动时工具条仍停在离顶端
+   --gate-h 处，上方留一道空白，看着就是"没贴到最顶"。#app 的 padding-top
+   在 .no-gate 下已归零，这里把 sticky top 也归零，两者保持一致。 */
+html.is-phone.portrait.no-gate #toolbar { top: 0; }
+html.is-phone.portrait #btn-drawer { display: inline-block; }
+/* 汉堡按钮：桌面/横屏隐藏 */
+#btn-drawer { display: none; }
+html.is-phone.portrait #btn-drawer {
+  min-width: 40px; min-height: 40px; padding: 0 10px; font-size: 19px; line-height: 1;
+}
+
+/* --- 4.3 缩略图网格：1 列大图 --- */
+html.is-phone.portrait #grid-wrap {
+  padding: 10px 10px calc(66px + env(safe-area-inset-bottom));
+  overflow-x: hidden;
+}
+html.is-phone.portrait #grid { grid-template-columns: 1fr !important; }
+
+/* --- 4.4 底部操作条（sticky） --- */
+html.is-phone.portrait .p-bottombar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 440;
+  display: flex; gap: 8px;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  background: var(--panel); border-top: 1px solid var(--line);
+}
+html.is-phone.portrait .p-bottombar button {
+  flex: 1 1 0; min-height: 44px; font-size: 14px;
+}
+/* 桌面/横屏不显示这条底部栏 */
+.p-bottombar { display: none; }
+html.is-phone.portrait .p-bottombar { display: flex; }
+
+/* --- 5 灯箱：两侧栏从左右两侧改为上下两条（标记行 + 工具行） ---
+   ⚠️ 真实 DOM 结构（review.html）：
+        #lightbox > .lb-top
+                   > .lb-body#lb-body
+                   > .lb-side.lb-left   （标记：保留/不确定/不保留）
+                   > .lb-side.lb-right  （缩放：放大/缩小）
+                   > .lb-pager          （‹ 计数 › + 看原图）
+   三个 .lb-* 是 **#lightbox 的兄弟节点**，不在 .lb-body 里。
+   所以横屏用 position:absolute 贴左右两侧；竖屏要把它们改成
+   「跟着 #lightbox 走常规流、堆在 .lb-body 下方」——
+   之前写的 .lb-sides 这个容器在 HTML 里根本不存在（死代码，已删除）。 */
+html.is-phone.portrait .lb-body { padding: 0 8px; }
+/* 解除横屏的绝对定位，回到常规流（否则还贴在左右两侧、压住图）。
+   ⚠️ 必须连transform 一起清：横屏的 .lb-side 带 translateY(-50%) 做垂直居中，
+   只改 position 的话按钮会整体上移一半（露在可视区外）。 */
+html.is-phone.portrait .lb-side {
+  position: static;
+  transform: none;
+  left: auto; right: auto; top: auto; bottom: auto;
+  display: flex; align-items: center; justify-content: center;
+  gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px;
+  /* 工具行/标记行在竖屏是「贴着底」的两条，各自留出安全区 */
+  padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  background: rgba(28,28,32,.96);
+  border-top: 1px solid var(--line);
+}
+/* 竖屏下 .lb-body 之上留出空间，别被上面两条盖住 */
+html.is-phone.portrait .lb-body { padding-bottom: 8px; }
+/* 缩放按钮在竖屏不占一整行：和标记按钮同一行更省空间 */
+html.is-phone.portrait .lb-right { padding-top: 0; }
+/* 翻页条排在最上面（DOM 里在最后，用 order 提前）。
+   同样要清 transform：横屏靠 translateX(-50%) 做水平居中。 */
+html.is-phone.portrait .lb-pager {
+  order: -1;
+  position: static;
+  transform: none;
+  left: auto; bottom: auto;
+  width: 100%;
+  justify-content: center;
+  padding: 8px 10px;
+}
+/* 竖屏按钮要够大（手指点得中） */
+html.is-phone.portrait .lb-side button {
+  min-width: 48px; min-height: 44px;
+}
+html.is-phone.portrait .lb-side .kbd { display: none; }
+
+/* 灯箱 / 弹窗 / 名字门禁打开时（app.js 的 syncOverlayClass 打标），
+   竖屏底部操作条与旋转提示条彻底让位，杜绝按钮被遮挡或穿透点击。 */
+body.overlay-open #rotate-gate,
+body.overlay-open .p-bottombar { display: none !important; }
 </style>
 <script>
 /* ===== 手机版/电脑版判定（BEGIN · 本段在 review.html 与 download.html 里必须逐字一致） =====
@@ -548,6 +751,16 @@ html.is-phone #name-ok { min-height: 44px; }
 })();
 /* ===== 手机版/电脑版判定（END） ===== */
 </script>
+<style>
+/* 顶部「← 入口」按钮：用 <a> 实现的，复用 .btn 外观并补齐对齐 */
+#toolbar .home-btn {
+  display: inline-flex; align-items: center; text-decoration: none;
+  white-space: nowrap;
+}
+</style>
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <link rel="apple-touch-icon" href="icon-192.png">
 </head>
 <body>
 <div id="app">
@@ -561,6 +774,8 @@ html.is-phone #name-ok { min-height: 44px; }
 
   <div id="main">
     <div id="toolbar">
+      <button class="btn" id="btn-drawer" type="button" aria-label="打开目录">☰</button>
+      <a class="btn home-btn" href="/home.html" title="返回入口页">← 入口</a>
       <span class="mode-badge mode-dl" title="此页面可对已标记的文件打包 / 导出下载">下载模式 · 可标记 / 打包下载</span>
       <span class="crumb" id="crumb">素材</span>
       <span id="slot-cols"></span>
@@ -579,6 +794,7 @@ html.is-phone #name-ok { min-height: 44px; }
         <button class="btn danger wide" id="btn-folder-reject" title="把本目录（不含子目录）的全部文件一次性标为不保留；会覆盖已有标记">本目录全部不保留</button>
         <button class="btn danger wide" id="btn-clear-folder" title="清空这一个目录里全部文件的标记；不含子目录，不可撤销">清空本目录标记…</button>
         <button class="btn" id="btn-root">选择素材目录</button>
+        <button class="btn" id="btn-server" title="前后端分离时，在这里填后端地址（留空 = 同源）">服务器地址…</button>
       </div>
       <button class="btn" id="btn-help">说明</button>
       <button class="btn" id="btn-more" title="更多操作">⋯</button>
@@ -586,6 +802,7 @@ html.is-phone #name-ok { min-height: 44px; }
 
     <div id="dl-bar">
       <span class="tag">下载</span>
+      <button class="btn primary" id="btn-share" type="button" hidden title="生成一个限时/限次的分享链接，发给同事下载，不用给主口令">生成分享链接</button>
       <button class="btn primary" id="btn-zip">打包当前目录的保留文件</button>
       <button class="btn" id="btn-zip-sub">打包（含子目录）</button>
       <button class="btn" id="btn-zip-all">打包全部保留文件</button>
@@ -601,6 +818,13 @@ html.is-phone #name-ok { min-height: 44px; }
       <div id="grid"></div>
       <div id="empty" style="display:none">这个目录里没有符合条件的文件</div>
     </div>
+  </div>
+  <!-- 竖屏底部操作条（与审阅页一致：竖屏也要能一键批量标记；
+       横屏用 #tb-more 里的同名按钮，竖屏它们收着，就靠这条） -->
+  <div class="p-bottombar">
+    <button class="btn" id="pb-all-keep" type="button">本页全留</button>
+    <button class="btn danger" id="pb-all-reject" type="button">本页全弃</button>
+    <button class="btn" id="pb-clear" type="button">清除本页</button>
   </div>
 </div>
 
@@ -650,7 +874,11 @@ html.is-phone #name-ok { min-height: 44px; }
   </div>
 </div>
 
-<div id="rotate-gate">
+<!-- 抽屉遮罩：竖屏点它关闭文件树 -->
+<div class="drawer-mask" id="drawer-mask"></div>
+
+<!-- 竖屏软提示条：只给建议、可关闭，不再硬锁竖屏（docs/design/mobile-portrait.md） -->
+<div id="rotate-gate" hidden>
   <div class="rotate-box">
     <svg class="rotate-icon" viewBox="0 0 64 40" aria-hidden="true">
       <rect x="8" y="4" width="20" height="32" rx="3" fill="none" stroke="currentColor" stroke-width="2.5"/>
@@ -659,8 +887,8 @@ html.is-phone #name-ok { min-height: 44px; }
       <path d="M54 12l4 6 4-6" fill="none" stroke="currentColor" stroke-width="2.5"
             stroke-linecap="round" stroke-linejoin="round" transform="translate(-3 0)"/>
     </svg>
-    <p>请横屏使用</p>
-    <p class="sub">本工具只针对横屏设计</p>
+    <p>建议横屏获得最佳体验</p>
+    <button class="rotate-dismiss" type="button" id="rotate-dismiss">继续竖屏</button>
   </div>
 </div>
 
@@ -679,6 +907,8 @@ html.is-phone #name-ok { min-height: 44px; }
   var S = {
     mode: "review",
     token: "",
+    queryToken: false, // 口令是否来自 ?t=（仅内存，供跨源 Bearer / -allow-query-token 兼容）
+    shareToken: "",    // ?s= 分享 token（跨源时透传）
     user: "",
     userEntered: false,
     folderId: 1,
@@ -744,10 +974,84 @@ html.is-phone #name-ok { min-height: 44px; }
   //   ① 页面是从本地文件打开的（file://，例如离线演示页）
   //   ② 页面由预览面板以 /static-html/... 提供
   // 其余一律用相对路径 —— 手机用内网 IP 访问、服务换端口，都能自动正确。
-  var API_BASE = (DEMO && DEMO.apiBase !== undefined) ? DEMO.apiBase
-    : ((location.protocol === "file:" || /^\/static-html\//.test(location.pathname))
-      ? "http://127.0.0.1:8080"
-      : "");
+  // 前后端分离：前端可以部署在任意机器/域名，后端地址按下面的优先级解析
+  //   ① URL 参数 ?api=http://nas:8080（仅可信来源才记进 localStorage）
+  //   ② localStorage["medreview.api"]（"服务器地址…"里设置过，同样校验）
+  //   ③ 离线演示页的 DEMO.apiBase
+  //   ④ file:// 或预览面板（/static-html/…）→ 回落到本机 8080
+  //   ⑤ 其余（同源部署）→ 空串，走相对路径
+  function cleanBase(v) { return String(v || "").trim().replace(/\/+$/, ""); }
+
+  // 可信 API_BASE 白名单：同源、回环、私有网段（与后端 allowedOrigin 对齐），
+  // 以及显式配置的来源（window.__MR_API_ORIGINS__ / localStorage["medreview.api.allow"]）。
+  // 不可信的地址会被忽略，不写 localStorage，也绝不附带 Bearer / ?t= / ?s= 凭据。
+  function isTrustedApiBase(v) {
+    var base = cleanBase(v);
+    if (!base) return true;
+    if (!/^https?:\/\//i.test(base)) return false;
+    var u;
+    try { u = new URL(base); } catch (e) { return false; }
+    if (u.username || u.password) return false;
+    if (u.origin === location.origin) return true;
+    var host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true;
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (m) {
+      var a = +m[1], b = +m[2];
+      return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    }
+    if (/^f[cd][0-9a-f]{2}:/i.test(host)) return true; // IPv6 ULA
+    var allow = [];
+    try {
+      if (Array.isArray(window.__MR_API_ORIGINS__)) allow = allow.concat(window.__MR_API_ORIGINS__);
+      allow = allow.concat(JSON.parse(localStorage.getItem("medreview.api.allow") || "[]"));
+    } catch (e) {}
+    return allow.some(function (o) { return cleanBase(o) === u.origin; });
+  }
+
+  var API_BASE = (function () {
+    function stripApiParam() {
+      try {
+        var u = new URL(location.href);
+        if (u.searchParams.has("api")) {
+          u.searchParams.delete("api");
+          history.replaceState(null, "", u.pathname + u.search + u.hash);
+        }
+      } catch (e) {}
+    }
+    try {
+      var q = new URLSearchParams(location.search).get("api");
+      if (q) {
+        var b = cleanBase(q);
+        if (isTrustedApiBase(b)) {
+          try { localStorage.setItem("medreview.api", b); } catch (e) {}
+          return b;
+        }
+        stripApiParam(); // 不可信的 ?api= 直接丢弃，防止配置投毒
+      }
+    } catch (e) {}
+    try {
+      var saved = cleanBase(localStorage.getItem("medreview.api"));
+      if (saved) {
+        if (isTrustedApiBase(saved)) return saved;
+        localStorage.removeItem("medreview.api");
+      }
+    } catch (e) {}
+    if (DEMO && DEMO.apiBase !== undefined && isTrustedApiBase(DEMO.apiBase)) return DEMO.apiBase;
+    if (location.protocol === "file:" || /^\/static-html\//.test(location.pathname)) {
+      return "http://127.0.0.1:8080";
+    }
+    return "";
+  })();
+
+  function canSendCreds() { return isTrustedApiBase(API_BASE); }
+
+  // 跨源时 fetch 要带 Authorization 才能过下载鉴权；同源仍然走 HttpOnly cookie。
+  function authHeaders(extra) {
+    var h = extra || {};
+    if (canSendCreds() && API_BASE && S.token) h["Authorization"] = "Bearer " + S.token;
+    return h;
+  }
 
   function U(p) {
     // 离线演示页把 /api/media?id=N 映射到同目录 demo_img/ 下的真实图片
@@ -758,34 +1062,138 @@ html.is-phone #name-ok { min-height: 44px; }
     return API_BASE + p;
   }
 
-  // 跨域时（页面在 WorkBuddy 预览面板里打开），<img src> 会撞上预览服务的
+  // 跨域时（页面在WorkBuddy 预览面板里打开），<img src> 会撞上预览服务的
   // CSP `img-src 'self' data: blob: https:`（不含 127.0.0.1），图片被拦；
   // 但 CSP 的 `connect-src` 放行了 http://127.0.0.1:*，所以用 fetch 取回 blob、
   // 再转成 blob: URL 赋给 <img>，预览面板里也能正常显示缩略图。
+  //
+  // ⚠️ 性能注意（曾经踩过的坑）：
+  //   1. blob URL 必须 revoke —— 不 revoke 的话，浏览器要一直持着这些二进制，
+  //      几百张缩略图就能把内存顶起来，表现就是「用久了越来越卡」。这里在 img
+  //      真正解码完之后立刻 revoke（此刻浏览器已经把像素解码进内存，不再需要
+  //      那个 URL 指向的 blob 了）。
+  //   2. fetch 全量拿完才赋值，等于每张图都硬吃一个 RTT。改成立刻显示占位、
+  //      拿到 blob 再替换，配合上面的并发闸门，首屏不再白等。
+  //   3. 并发必须有上限：没有闸门时一页 200 张图会同时发出 200 个请求，
+  //      浏览器每个连接排队，表现反而比串行还慢。imgCount 是全局并发闸门。
+  var imgInFlight = 0;
+  var IMG_MAX_PARALLEL = 6; // 与后端图片转码的 3 并发错开，留一倍给浏览器解码
+
   function setImg(img, path, onFail) {
     if (!API_BASE) { img.src = path; return; }
+    if (imgInFlight >= IMG_MAX_PARALLEL) {
+      // 闸门满了：排队等一个空位，而不是继续加压。
+      setTimeout(function () { setImg(img, path, onFail); }, 120);
+      return;
+    }
+    imgInFlight++;
     fetch(path, { headers: { "X-User": encodeURIComponent(S.user) } })
       .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.blob(); })
-      .then(function (b) { img.src = URL.createObjectURL(b); })
-      .catch(function () { if (onFail) onFail(); });
+      .then(function (b) {
+        var url = URL.createObjectURL(b);
+        img.src = url;
+        // 解码完成后释放 blob：此刻像素已进浏览器内存，不再需要这个 URL。
+        //
+        // ⚠️ 只能摘掉**我们**自己挂的 onload/onerror，不能碰调用方预设的 ——
+        // 灯箱就靠 img.onload 触发 layoutDirt()（脏点框/辅助线要按图片实际
+        // 显示矩形定位），被清掉的话那些覆盖层就再也不会摆正了。
+        var mine = function () {};
+        var done = function () {
+          URL.revokeObjectURL(url);
+          imgInFlight--;
+          if (img.onload === mine) img.onload = null;
+          if (img.onerror === mine) img.onerror = null;
+        };
+        // 既有 onload（布局脏点框等）必须在 revoke 之前先跑完
+        var prev = img.onload;
+        var wrapped = function () {
+          if (prev) { try { prev.call(img); } catch (e) {} }
+          done();
+        };
+        img.onload = wrapped;
+        img.onerror = mine = function () { done(); };
+        // decode() 存在时以它为准（更准，能确保像素真的可用了）；否则退回 onload
+        if (img.decode) {
+          img.decode().then(function () {
+            if (img.onload === wrapped) return; // onload 已经跑过并 revoke 了
+            done();
+          }, function () {});
+        }
+      })
+      .catch(function () {
+        imgInFlight--;
+        if (onFail) onFail();
+      });
   }
 
   // 视频：先问服务端这个文件浏览器能不能直接播。
   // 手机录屏常见 HEVC / H.265，Chrome/Edge 解不了，必须由服务端先转成 H.264；
   // 转码期间服务端会回报百分比，这里透传给界面显示进度。
+  //
+  // 用户 2026-10-10 要求：**转码不了的，一律回退播原文件**，别只给一句
+  // "无法播放"就让人什么都看不着。只有两种情况不退回：
+  //   - ready       ：转码产物就绪，正常用转码版（画质/体积更友好）；
+  //   - transcoding ：正在转码，显示进度并继续等（等不到自然落到回退）。
+  // 其余（unavailable 缺 ffmpeg、failed 转码失败、error、以及未知状态）
+  // 全部 onReady 原文件 —— 浏览器播不了 HEVC 至少还能下载/用别的工具打开，
+  // 页面不该到此为止。
   function videoSrc(id, onReady, onState) {
+    function fallbackToOriginal() {
+      onReady(U("/api/media?id=" + id));
+      return true;
+    }
     return fetch(U("/api/vtrans-status?id=" + id), { headers: { "X-User": encodeURIComponent(S.user) } })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.state === "ready") { onReady(U("/api/vtrans?id=" + id)); return true; }
+        var st = d && d.state;
+        if (st === "ready") { onReady(U("/api/vtrans?id=" + id)); return true; }
+        if (st === "transcoding") { onState(d); return false; }
+        // 转码不了（缺 ffmpeg / 转码失败 / 未知状态）→ 展示原文件。
+        // 先把原因交给调用方记日志/提示，再照样给原文件。
         onState(d || { state: "error", msg: "未知状态" });
-        return false;
+        return fallbackToOriginal();
       })
       .catch(function () {
         // 取不到状态（服务端偏旧/网络异常）：退回原文件，至少不比以前差
-        onReady(U("/api/media?id=" + id));
-        return true;
+        return fallbackToOriginal();
       });
+  }
+
+  // 缩略图按需加载：卡片进入视口才发起真正的加载。
+  //
+  // 为什么不用原生 loading="lazy"：跨域预览面板那条路径是 fetch 完才把 blob URL
+  // 赋给 src，浏览器在那之前就判定过可见性了，lazy 完全不生效 —— 结果是屏幕外
+  // 的卡片也在抢连接。只有自己盯着「元素真的进了视口」才靠得住。
+  //
+  // 用单个共享 observer（不是每张图一个）：几百个 observer 实例本身就慢。
+  var lazyObserver = null;
+  function getLazyObserver() {
+    if (lazyObserver) return lazyObserver;
+    if (!("IntersectionObserver" in window)) return null;
+    lazyObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        var node = e.target;
+        lazyObserver.unobserve(node); // 只触发一次
+        var go = node._lazyGo;
+        node._lazyGo = null;
+        // 节点可能已经被窗口化回收（remove 后才调 cancelLazy，存在极短竞态窗口），
+        // 这时打进去就是「A 的图显示在 B 上」，所以先确认它还在文档里。
+        if (go && node.isConnected) go();
+      });
+    }, { rootMargin: "300px 0px" }); // 提前一屏开始加载，滚到时通常已经就绪
+    return lazyObserver;
+  }
+
+  function lazyLoad(img, node, go) {
+    var obs = getLazyObserver();
+    if (!obs) { go(); return; } // 老浏览器：退化成立即加载
+    node._lazyGo = go;
+    obs.observe(node);
+    // 节点被窗口化复用/移除时，别让挂起的回调打进错误的卡片
+    node._lazyCancel = function () {
+      if (node._lazyGo) { obs.unobserve(node); node._lazyGo = null; }
+    };
   }
 
   // ---------- 基础请求 ----------
@@ -794,11 +1202,27 @@ html.is-phone #name-ok { min-height: 44px; }
     opts.headers = opts.headers || {};
     // HTTP 头只允许 ISO-8859-1；用户名可能是中文，必须编码，否则 fetch 直接抛异常
     opts.headers["X-User"] = encodeURIComponent(S.user);
-    if (S.token) path += (path.indexOf("?") >= 0 ? "&" : "?") + "t=" + encodeURIComponent(S.token);
+    // 主口令不再进 URL：同源走 /api/dl-login 种的 HttpOnly Cookie；
+    // 跨源（可信 API_BASE）走 Bearer，分享链接走 ?s= 透传。
+    if (canSendCreds() && API_BASE) {
+      if (S.token) opts.headers["Authorization"] = "Bearer " + S.token;
+      else if (S.shareToken) path += (path.indexOf("?") >= 0 ? "&" : "?") + "s=" + encodeURIComponent(S.shareToken);
+    }
     return fetch(U(path), opts).then(function (r) {
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || r.statusText); });
       return r.json();
     });
+  }
+
+  // 导航跳转（zip / 清单导出）带不了 Authorization 头：同源靠 Cookie，
+  // 可信跨源才透传 ?s= 或（显式开启 -allow-query-token 时）?t=。
+  function dlURL(path) {
+    var url = U(path);
+    if (canSendCreds() && API_BASE) {
+      if (S.shareToken) url += (url.indexOf("?") >= 0 ? "&" : "?") + "s=" + encodeURIComponent(S.shareToken);
+      else if (S.token && S.queryToken) url += (url.indexOf("?") >= 0 ? "&" : "?") + "t=" + encodeURIComponent(S.token);
+    }
+    return url;
   }
 
   function toast(msg) {
@@ -841,13 +1265,37 @@ html.is-phone #name-ok { min-height: 44px; }
       modal: $("modal"), modalBody: $("modal-body"), modalTitle: $("modal-title"),
       nameGate: $("name-gate"), nameInput: $("name-input"), nameHist: $("name-hist"), nameOk: $("name-ok"),
       toast: $("toast"), stat: $("stat"), claimBtn: $("claim-btn"), finishBtn: $("btn-finish"),
-      empty: $("empty"), dlBar: $("dl-bar"),
+      empty: $("empty"), dlBar: $("dl-bar"), shareBtn: $("btn-share"),
     };
 
     var q = new URLSearchParams(location.search);
     var tk = q.get("t");
-    if (tk) { S.token = tk; try { localStorage.setItem("mr_token", tk); } catch (e) {} }
-    else { try { S.token = localStorage.getItem("mr_token") || ""; } catch (e) {} }
+    var sk = q.get("s");
+
+    // ?t= 主口令：一次交换 HttpOnly Cookie（同源），跨源则留在内存里做 Bearer。
+    // 绝不持久化到 localStorage，也不再给后续请求拼 ?t=。
+    // 后端默认关闭 ?t= 直连，但 /api/dl-login 始终可用，所以这条通路对
+    // -allow-query-token 开/关都兼容。
+    if (tk && canSendCreds()) { S.token = tk; S.queryToken = true; }
+    // ?s= 分享链接：同源调 /api/dl-share-adopt 种 HttpOnly Cookie，
+    // 跨源则在 api() / 下载跳转里透传 &s=。
+    if (sk && canSendCreds()) S.shareToken = sk;
+
+    // 凭据一旦 adoption 完成就从地址栏抹掉，避免留在历史/Referer/截图里
+    if ((tk || sk) && canSendCreds()) {
+      try {
+        var cleanUrl = new URL(location.href);
+        cleanUrl.searchParams.delete("t");
+        cleanUrl.searchParams.delete("s");
+        history.replaceState(null, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      } catch (e) {}
+    }
+
+    // 仪表盘深链：?folder=<目录 id>&filter=pending|keep|reject|all
+    // （仪表盘点某个目录的"待审 12"就能直接落到那堆文件上）
+    var qFolder = parseInt(q.get("folder") || "", 10);
+    var qFilter = q.get("filter");
+    if (qFilter && /^(all|pending|keep|reject)$/.test(qFilter)) S.filter = qFilter;
 
     // 列数偏好只在电脑版上读写（手机固定 1 列，不去污染桌面偏好）。
     // localStorage 一律包 try/catch：在存储被禁的上下文里抛异常会让 init 中断，
@@ -870,30 +1318,55 @@ html.is-phone #name-ok { min-height: 44px; }
       }
     } catch (e2) {}
 
-    // 每次打开/刷新都必须重新登记批注名，且不能跳过：
-    // 不读缓存、不写名字缓存（cookie 只作服务端兜底），刷新就一定重填。
-    // 同一页面生命周期内没有改名入口 —— 要改只能刷新。
-    openNameGate(function (name) {
-      S.user = (name || "").trim();
-      S.userEntered = true;
-      try { localStorage.removeItem("mr_user"); } catch (e) {}
-      try { document.cookie = "mr_user=" + encodeURIComponent(S.user) + ";path=/;max-age=864000"; } catch (e) {}
+    // 先做凭据交换（种 Cookie），再进名字门禁与主流程，避免初次请求未带鉴权。
+    var adopt = Promise.resolve();
+    if (tk && canSendCreds()) {
+      adopt = adopt.then(function () {
+        return fetch(U("/api/dl-login"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: tk })
+        }).then(function (r) { return r.json().catch(function () { return {}; }); })
+          .then(function (d) { if (!d || !d.ok) toast("下载口令无效或已过期，请从入口页重新登录"); })
+          .catch(function () {});
+      });
+    }
+    if (sk && canSendCreds()) {
+      adopt = adopt.then(function () {
+        return fetch(U("/api/dl-share-adopt?s=" + encodeURIComponent(sk)))
+          .then(function (r) { return r.json().catch(function () { return {}; }); })
+          .then(function (d) { if (!d || !d.ok) toast("分享链接无效或已过期"); })
+          .catch(function () {});
+      });
+    }
 
-      buildStaticUI();
-      bindEvents();
-      setupGuides();
-      setupDirtToggle();
+    adopt.then(function () {
+      // 每次打开/刷新都必须重新登记批注名，且不能跳过：
+      // 不读缓存、不写名字缓存（cookie 只作服务端兜底），刷新就一定重填。
+      // 同一页面生命周期内没有改名入口 —— 要改只能刷新。
+      openNameGate(function (name) {
+        S.user = (name || "").trim();
+        S.userEntered = true;
+        try { localStorage.removeItem("mr_user"); } catch (e) {}
+        try { document.cookie = "mr_user=" + encodeURIComponent(S.user) + ";path=/;max-age=864000"; } catch (e) {}
 
-      loadStatus().then(function () {
-        S.folderId = 1;
-        return loadTree(0);
-      }).then(function () {
-        renderTree();
-        // 离线演示页可以指定初始目录（DEMO.startFolder），正式页面永远是根目录
-        return selectFolder((DEMO && DEMO.startFolder) || 1);
-      }).catch(function (e) { toast("加载失败: " + e.message + netHint(e)); });
+        buildStaticUI();
+        bindEvents();
+        setupDoneToggle();
+        setupGuides();
+        setupDirtToggle();
 
-      connectSSE();
+        loadStatus().then(function () {
+          if (!(qFolder > 0)) S.folderId = 1;
+          return loadTree(0);
+        }).then(function () {
+          renderTree();
+          // 初始目录：URL 参数 > 离线演示页的 DEMO.startFolder > 根目录
+          return selectFolder(qFolder > 0 ? qFolder : ((DEMO && DEMO.startFolder) || 1));
+        }).catch(function (e) { toast("加载失败: " + e.message + netHint(e)); });
+
+        connectSSE();
+      });
     });
   }
 
@@ -909,11 +1382,13 @@ html.is-phone #name-ok { min-height: 44px; }
     el.nameInput.value = "";
     el.nameOk.disabled = true;
     el.nameGate.classList.add("on");
+    syncOverlayClass();
 
     var submit = function () {
       var v = (el.nameInput.value || "").trim();
       if (!v) return;                       // 强制模式不接受空
       el.nameGate.classList.remove("on");
+      syncOverlayClass();
       var cb = S.nameGateDone;
       S.nameGateDone = null;
       onDone(v);
@@ -1012,7 +1487,7 @@ html.is-phone #name-ok { min-height: 44px; }
     $("slot-filter").appendChild(thBtn);
 
     // 审阅进度条：①侧栏全局（已完成审阅/全部总数）②工具栏下本层（目录内）。
-    // JS 建节点免改 HTML；数据分别来自 /api/status 的 totals 与 /api/folder 的 marked/files。
+    // JS 建节点免改三份 HTML；数据分别来自 /api/status 的 totals 与 /api/folder 的 marked/files。
     var treeEl = $("tree");
     if (treeEl && !document.getElementById("tree-prog")) {
       var tp = document.createElement("div");
@@ -1038,203 +1513,6 @@ html.is-phone #name-ok { min-height: 44px; }
     updateQualityBtn();
     if (S.mode === "download" && el.dlBar) el.dlBar.style.display = "flex";
     if (el.finishBtn) el.finishBtn.onclick = finishReview;
-  }
-
-  // ---------- QC 判定阈值调节（检测算法零改动，只调"是/否"那条线） ----------
-  // 行定义：[key, 中文名, 一句白话(悬停提示), 方向]。范围/步长来自后端 specs（单一事实源）。
-  var TH_ROWS = [
-    ["blurLapStd", "模糊", "画面越糊越容易判模糊（指标：拉普拉斯标准差）", "调大→更严"],
-    ["noiseFloor", "噪点", "噪点越重越容易判噪点（指标：平坦区噪声底线）", "调大→更宽松"],
-    ["blankStd", "空镜", "画面越单调越容易判空镜（指标：灰度标准差）", "调大→更严"],
-    ["expUnder", "欠曝", "画面整体越暗越容易判欠曝", "调大→更严"],
-    ["expOver", "过曝", "画面整体越亮越容易判过曝", "调大→更宽松"],
-    ["shakeRms", "抖动", "帧间晃动越大越容易判抖动", "调大→更宽松"],
-    ["dupSim", "重复", "两张相似度高于此值判重复（如 0.9 = 90% 相似就算）", "调大→更严"]
-  ];
-
-  var thProg = null; // 阈值重跑进度态 {total,done,num,fill}；null = 没有正在展示的进度
-
-  function openThresholdModal() {
-    api("/api/qc/thresholds").then(function (d) {
-      if (!d.available) { toast("QC 不可用（缺 ffmpeg），无法调阈值"); return; }
-      showThresholdModal(d);
-    }).catch(function (e) { toast("读取阈值失败: " + e.message + netHint(e)); });
-  }
-
-  function showThresholdModal(d) {
-    var specs = d.specs || {};
-    var defaults = d.defaults || {};
-    var draft = {};
-    TH_ROWS.forEach(function (row) {
-      var v = Number(d.current[row[0]]);
-      if (!isFinite(v)) v = Number(defaults[row[0]]);
-      draft[row[0]] = v;
-    });
-    el.modalTitle.textContent = "调节 QC 判定阈值";
-    el.modalBody.innerHTML = "";
-
-    var hint = document.createElement("div");
-    hint.className = "hint";
-    hint.style.fontSize = "12.5px";
-    hint.style.marginBottom = "6px";
-    hint.textContent = "只调「是/否」判定线，检测算法不变。默认值经实拍校准（宁漏勿滥）；应用后按新阈值重新检测全部文件。";
-    el.modalBody.appendChild(hint);
-
-    var rows = {};
-    TH_ROWS.forEach(function (row) {
-      var key = row[0], sp = specs[key] || {};
-      var line = document.createElement("div");
-      line.className = "th-row";
-      var name = document.createElement("span");
-      name.className = "th-name";
-      name.textContent = row[1];
-      name.title = row[2];
-      var rng = document.createElement("input");
-      rng.type = "range";
-      rng.min = sp.min; rng.max = sp.max; rng.step = sp.step;
-      rng.value = draft[key];
-      var num = document.createElement("input");
-      num.type = "number";
-      num.min = sp.min; num.max = sp.max; num.step = sp.step;
-      num.value = draft[key];
-      var dir = document.createElement("span");
-      dir.className = "th-dir";
-      dir.textContent = row[3];
-      var reset = document.createElement("button");
-      reset.className = "btn th-reset";
-      reset.textContent = "默认";
-      reset.title = "恢复校准默认值 " + defaults[key];
-      reset.onclick = function () {
-        rng.value = defaults[key];
-        num.value = defaults[key];
-        draft[key] = Number(defaults[key]);
-      };
-      rng.oninput = function () { num.value = rng.value; draft[key] = Number(rng.value); };
-      num.onchange = function () {
-        var v = Number(num.value);
-        if (!isFinite(v)) v = draft[key];
-        if (v < sp.min) v = sp.min;
-        if (v > sp.max) v = sp.max;
-        num.value = v;
-        rng.value = v;
-        draft[key] = v;
-      };
-      line.appendChild(name);
-      line.appendChild(rng);
-      line.appendChild(num);
-      line.appendChild(dir);
-      line.appendChild(reset);
-      el.modalBody.appendChild(line);
-      rows[key] = { rng: rng, num: num };
-    });
-
-    var foot = document.createElement("div");
-    foot.className = "modal-foot";
-    var cancel = document.createElement("button");
-    cancel.className = "btn";
-    cancel.textContent = "取消";
-    cancel.onclick = closeModal;
-    var resetAll = document.createElement("button");
-    resetAll.className = "btn";
-    resetAll.textContent = "全部恢复默认";
-    resetAll.onclick = function () {
-      TH_ROWS.forEach(function (row) {
-        rows[row[0]].rng.value = defaults[row[0]];
-        rows[row[0]].num.value = defaults[row[0]];
-        draft[row[0]] = Number(defaults[row[0]]);
-      });
-    };
-    var apply = document.createElement("button");
-    apply.className = "btn primary";
-    apply.textContent = "应用并重新检测";
-    apply.onclick = function () {
-      var body = {};
-      TH_ROWS.forEach(function (row) { body[row[0]] = draft[row[0]]; });
-      apply.disabled = true;
-      api("/api/qc/thresholds", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      }).then(function (res) {
-        if (!res.requeued) { closeModal(); toast("阈值未变化，无需重新检测"); return; }
-        showThresholdProgress(res.requeued);
-      }).catch(function (e) {
-        apply.disabled = false;
-        var m = (e && e.message) || "";
-        if (/loopback|127\.0\.0\.1|403/i.test(m)) toast("调阈值只允许在本机（127.0.0.1）操作");
-        else toast("应用失败: " + m + netHint(e));
-      });
-    };
-    foot.appendChild(cancel);
-    foot.appendChild(resetAll);
-    foot.appendChild(apply);
-    el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
-  }
-
-  // 应用后：弹窗切换成进度态（SSE 每广播一张的 qc 事件计一次数），跑完自动关。
-  // 用户可点「后台运行」提前关闭——后台继续跑，徽标仍会就地刷新。
-  function showThresholdProgress(total) {
-    el.modalTitle.textContent = "正在按新阈值重新检测";
-    el.modalBody.innerHTML = "";
-    var num = document.createElement("div");
-    num.className = "th-prog-num";
-    num.textContent = "0 / " + total;
-    var bar = document.createElement("div");
-    bar.className = "th-prog-bar";
-    var fill = document.createElement("div");
-    fill.className = "th-prog-fill";
-    bar.appendChild(fill);
-    var hint = document.createElement("div");
-    hint.className = "hint";
-    hint.style.fontSize = "12.5px";
-    hint.textContent = "可以点「后台运行」先回去审阅，跑完徽标自动刷新。视频多时会慢一些。";
-    el.modalBody.appendChild(num);
-    el.modalBody.appendChild(bar);
-    el.modalBody.appendChild(hint);
-    var foot = document.createElement("div");
-    foot.className = "modal-foot";
-    var bg = document.createElement("button");
-    bg.className = "btn";
-    bg.textContent = "后台运行";
-    bg.onclick = function () { thProg = null; closeModal(); toast("重新检测转入后台，完成后徽标自动刷新"); };
-    foot.appendChild(bg);
-    el.modalBody.appendChild(foot);
-    thProg = { total: total, done: 0, num: num, fill: fill };
-    updateThresholdProgress();
-    el.modal.classList.add("on");
-  }
-
-  function updateThresholdProgress() {
-    if (!thProg) return;
-    thProg.num.textContent = thProg.done + " / " + thProg.total;
-    thProg.fill.style.transform = "scaleX(" + (thProg.total ? thProg.done / thProg.total : 0) + ")";
-    if (thProg.done >= thProg.total) {
-      var t = thProg.total;
-      thProg = null;
-      toast("QC 重新检测完成（" + t + " 个），徽标已更新");
-      setTimeout(function () { closeModal(); }, 600);
-    }
-  }
-
-  // ---------- 骨架屏（拉数据空窗期占位；sweep 用 transform，遵守动效红线） ----------
-  function showSkeleton() {
-    if (document.querySelector(".skel-card")) return;
-    var cols = S.cols || 4, colW = S.colW || 220, gap = S.gap || 10;
-    var cellH = S.cellH || 200, rowH = S.rowH || (cellH + gap);
-    for (var i = 0; i < 8; i++) {
-      var d = document.createElement("div");
-      d.className = "skel-card";
-      d.style.left = (i % cols) * (colW + gap) + "px";
-      d.style.top = Math.floor(i / cols) * (rowH + gap) + "px";
-      d.style.width = colW + "px";
-      d.style.height = cellH + "px";
-      el.grid.appendChild(d);
-    }
-  }
-  function removeSkeleton() {
-    var sk = document.querySelectorAll(".skel-card");
-    for (var i = 0; i < sk.length; i++) sk[i].remove();
   }
 
   function setCols(c) {
@@ -1371,6 +1649,11 @@ html.is-phone #name-ok { min-height: 44px; }
   function selectFolder(id) {
     S.folderId = id;
     clearPool();
+    // 竖屏：选完目录顺手收起文件树抽屉（否则抽屉盖住刚切好的列表）。
+    // 横屏树是常驻的，不受影响 —— 这里只操作 drawer-open 这个仅竖屏才有的类。
+    if (document.documentElement.classList.contains("drawer-open")) {
+      document.documentElement.classList.remove("drawer-open");
+    }
     return api("/api/folder?folder=" + id).then(function (d) {
       var n = d.folder;
       S.folderName = n.name;
@@ -1575,16 +1858,33 @@ html.is-phone #name-ok { min-height: 44px; }
   }
 
   // ---------- 网格窗口化渲染 ----------
+
+  // cssPx 读 CSS 变量的像素值。用来让 JS 里的几何计算跟着 CSS 走 ——
+  // 竖屏上下有固定条（提示条/操作条）会盖住内容，卡片高度必须减掉它们，
+  // 而这两个高度写在 CSS 里（--gate-h / --bar-h）。别在 JS 里再抄一份数字。
+  function cssPx(varName, fallback) {
+    var v = getComputedStyle(document.documentElement).getPropertyValue(varName);
+    var n = parseFloat(v);
+    return isNaN(n) ? (fallback || 0) : n;
+  }
+
   function measure() {
+    // 竖屏专用：上下都有固定条（顶部提示条、底部操作条），
+    // 它们是 position:fixed/sticky，不占文档流但**会盖住内容** ——
+    // 卡片高度必须减掉这两条，否则底部标记按钮正好被操作条压住点不到。
+    var portrait = IS_PHONE && document.documentElement.classList.contains("portrait");
     var pad = IS_PHONE ? 16 : 24;
     var w = el.wrap.clientWidth - pad;
     if (w <= 0) return;
     if (IS_PHONE) {
-      // 手机固定 1 列，且卡片占满可视高度：图片 + 文件名条 + 三个标记按钮
-      // 一屏全见，不用滚动才够得到按钮。
+      // 手机固定 1 列。横屏：卡片占满可视高度（一屏全见，不用滚动才够得到按钮）；
+      // 竖屏：额外扣掉顶部提示条与底部操作条，标记按钮才不会被压住。
+      //   高度从 CSS 变量 --gate-h / --bar-h 读，别在 JS 里再硬编码一遍
+      //   （之前 JS 34px、CSS 实际 38px，三处各写各的必然对不上）。
       S.cols = 1;
       S.colW = w;
-      S.cellH = Math.max(150, el.wrap.clientHeight - pad - S.gap);
+      var chrome = portrait ? (cssPx("--gate-h") + cssPx("--bar-h")) : 0;
+      S.cellH = Math.max(150, el.wrap.clientHeight - pad - S.gap - chrome);
       S.rowH = S.cellH + S.gap;
       return;
     }
@@ -1596,8 +1896,16 @@ html.is-phone #name-ok { min-height: 44px; }
   }
 
   function clearPool() {
-    S.pool.forEach(function (e) { hoverPreview(e, false); e.remove(); });
+    S.pool.forEach(function (e) { hoverPreview(e, false); e.remove(); cancelLazy(e); });
     S.pool.clear();
+  }
+
+  // 取消节点上挂起的懒加载回调。窗口化会把节点复用给另一张图，
+  // 挂起的回调若打进去，就是「A 的图显示在 B 上」。
+  // ⚠️ clearPool/render 里那两行 'hoverPreview(..., false); ....remove()' 的写法
+  // 被 _verify/check_mobile_shell.py 按字面文本断言，别把它们合并或换行。
+  function cancelLazy(node) {
+    if (node._lazyCancel) { node._lazyCancel(); node._lazyCancel = null; }
   }
 
   function render() {
@@ -1631,7 +1939,14 @@ html.is-phone #name-ok { min-height: 44px; }
     for (var i = start; i < end; i++) need.add(i);
 
     S.pool.forEach(function (node, idx) {
-      if (!need.has(idx)) { hoverPreview(node, false); node.remove(); S.pool.delete(idx); }
+      if (!need.has(idx)) {
+        hoverPreview(node, false); node.remove();
+        S.pool.delete(idx);
+        // remove 之后再取消挂起的懒加载：节点已脱离文档，交给 cancelLazy 收尾。
+        // （这一行的位置不能动 —— _verify/check_mobile_shell.py 按字面文本
+        //   'hoverPreview(node, false); node.remove()' 断言窗口化回收逻辑。）
+        cancelLazy(node);
+      }
     });
 
     var freshIdx = 0;
@@ -1695,7 +2010,11 @@ html.is-phone #name-ok { min-height: 44px; }
             setTimeout(function () { tryImg(true); }, 1500);
           });
         };
-        tryImg(false);
+        // 这里**不能靠 img.loading="lazy"**：src 是 fetch 完成后才设的 blob URL，
+        // 浏览器那会儿早就判定过了，整屏图会一次性全开。窗口化渲染已经把屏幕外的
+        // 卡片剔掉了，但一屏仍有几十张，一次性 fetch 依然会把连接池打满。
+        // 所以用 IntersectionObserver 真按需：卡片进入视口才发请求。
+        lazyLoad(img, thumb, function () { tryImg(false); });
       } else {
         img.src = mediaURL(f, S.quality === "orig");
         img.onerror = function () {
@@ -1739,14 +2058,14 @@ html.is-phone #name-ok { min-height: 44px; }
             }
           }, function (d) {
             if (!card.isConnected) return;
-            if (d.state === "transcoding") {
+            // 注意：只有「转码中」才继续等；转码不了的情况 videoSrc 已经
+            // 回退去挂原文件了，这里**不要**再去改占位文字 —— 那会把刚挂上的
+            // 原文件视频盖回成一句提示，等于白回退。
+            if (d && d.state === "transcoding") {
               ph.textContent = "转码中 " + (d.pct || 0) + "%";
               if (tries < 900) setTimeout(function () { attach(tries + 1); }, 2000);
-            } else if (d.state === "unavailable") {
-              ph.textContent = "需转码(缺 ffmpeg)";
-            } else {
-              ph.textContent = "无法播放";
             }
+            // unavailable / failed / error：原文件已由 videoSrc 挂上，不动。
           });
         };
         attach(0);
@@ -2355,6 +2674,7 @@ html.is-phone #name-ok { min-height: 44px; }
 
   function closeLightbox() {
     el.lightbox.classList.remove("on");
+    syncOverlayClass();
     el.lbBody.innerHTML = "";
     var qcb = document.getElementById("lb-qc");
     if (qcb) qcb.remove();   // 徽标条跟着关，不留游离节点
@@ -2432,16 +2752,22 @@ html.is-phone #name-ok { min-height: 44px; }
           if (p && p.catch) p.catch(function () {});
         }, function (d) {
           if (!box.isConnected) return;
-          if (d.state === "transcoding") {
+          // 只有「转码中」才继续等。转码不了的（缺 ffmpeg / 转码失败）videoSrc
+          // 已经回退去挂原文件了 —— 此时**不要**显示"无法播放"把内容盖掉，
+          // 但可以在播放器下方补一句说明，让人知道看到的是原文件。
+          if (d && d.state === "transcoding") {
             msg.textContent = "正在转码 " + (d.pct || 0) + "%（" + (d.codec || "HEVC") +
               " 编码浏览器无法直接播放，需先转成 H.264）";
             setTimeout(loadVideo, 1500);
-          } else if (d.state === "unavailable") {
-            msg.textContent = "这个视频是 " + (d.codec || "HEVC") +
-              " 编码，浏览器无法播放；服务器未找到 ffmpeg，不能自动转码。";
-          } else {
-            msg.textContent = "无法播放：" + (d.msg || "未知原因");
+            return;
           }
+          // 回退提示：挂上原文件之后，在播放器上方留一行小字说明原因
+          var why = d && d.msg ? d.msg :
+            ("该视频无法转码（" + ((d && d.codec) || "未知编码") + "），已显示原文件");
+          var note = document.createElement("div");
+          note.className = "lb-fallback-note";
+          note.textContent = why;
+          box.parentNode && el.lbBody.insertBefore(note, v);
         });
       };
       loadVideo();
@@ -2667,7 +2993,132 @@ html.is-phone #name-ok { min-height: 44px; }
     }, true);
   }
 
+  // ---------- 手机竖屏（portrait） ----------
+  //
+  // 落地 docs/design/mobile-portrait.md。横屏布局完全不动，这里只给竖屏补三件事：
+  //   ① 顶部「建议横屏」提示条：可关闭，关闭后本次会话不再出现（不再硬锁竖屏）；
+  //   ② 左侧文件树抽屉：☰ 打开，点遮罩/选完目录/左滑关闭；
+  //   ③ 底部操作条：复用横屏那三个「本页…」按钮的同一套处理逻辑，不复制业务规则。
+  //
+  // 全部用 .portrait + is-phone 双限定，横屏/桌面一个都不会命中。
+  function isPortrait() {
+    return IS_PHONE && document.documentElement.classList.contains("portrait");
+  }
+
+  function bindPortrait() {
+    if (!IS_PHONE) return;
+    var html = document.documentElement;
+
+    // 抽屉/遮罩/手势监听无条件绑定（显隐由 CSS 的 .portrait 控制），
+    // 不能在首屏非竖屏时提前 return —— 否则横屏转竖屏后 ☰ 与手势全部失效。
+    // 只有提示条的显示逻辑依赖当前是否竖屏，单独在下面条件化。
+    // ① 竖屏提示条：默认显示（HTML 里是 hidden，这里按需取消），
+    //    用户点「继续竖屏」后记住选择，下次进来不再打扰。
+    var gate = $("rotate-gate");
+    if (gate) {
+      var KEY = "mr_portrait_hint_off";
+      var off = false;
+      try { off = localStorage.getItem(KEY) === "1"; } catch (e) {}
+      if (off || !isPortrait()) {
+        gate.hidden = true;
+        html.classList.add("no-gate");
+      } else {
+        gate.hidden = false;
+        var dis = $("rotate-dismiss");
+        if (dis) dis.onclick = function () {
+          gate.hidden = true;
+          html.classList.add("no-gate");
+          try { localStorage.setItem(KEY, "1"); } catch (e) {}
+        };
+      }
+    }
+
+    // ③ 底部操作条：直接转调横屏那几个按钮的 onclick，
+    //    业务规则（范围口径、确认弹窗）保持只有一份实现，不会两处跑偏。
+    [
+      ["pb-all-keep", "btn-all-keep"],
+      ["pb-all-reject", "btn-all-reject"],
+      ["pb-clear", "btn-clear"],
+    ].forEach(function (pair) {
+      var src = $(pair[1]);
+      var dst = $(pair[0]);
+      // 横屏侧按钮不存在（下载页没这三个）时静默跳过
+      if (src && dst) dst.onclick = function () { src.onclick(); };
+    });
+
+    // ② 文件树抽屉
+    var mask = $("drawer-mask");
+    function setDrawer(open) {
+      html.classList.toggle("drawer-open", open);
+    }
+    var btnDrawer = $("btn-drawer");
+    if (btnDrawer) btnDrawer.onclick = function () { setDrawer(true); };
+    if (mask) mask.onclick = function () { setDrawer(false); };
+
+    // 左边缘右滑打开：从 x<24 起手、横滑超过 48px 才算（避免与竖向滚动打架）
+    var tsx = 0, tsy = 0, tracking = false;
+    document.addEventListener("touchstart", function (e) {
+      if (!isPortrait() || !e.touches || e.touches.length !== 1) return;
+      var t = e.touches[0];
+      if (html.classList.contains("drawer-open")) return; // 已开着就不跟手
+      tsx = t.clientX; tsy = t.clientY;
+      tracking = tsx < 24; // 只从左边缘起手
+    }, { passive: true });
+    document.addEventListener("touchmove", function (e) {
+      if (!tracking || !e.touches || e.touches.length !== 1) return;
+      var t = e.touches[0];
+      var dx = t.clientX - tsx, dy = Math.abs(t.clientY - tsy);
+      if (dx > 48 && dx > dy * 1.5) { setDrawer(true); tracking = false; }
+    }, { passive: true });
+    document.addEventListener("touchend", function () { tracking = false; }, { passive: true });
+
+    // 旋转屏幕时关掉抽屉：横屏布局里树是常驻的，抽屉留着会挡内容
+    window.addEventListener("orientationchange", function () {
+      setTimeout(function () { setDrawer(false); }, 120);
+    });
+  }
+
   // ---------- 事件绑定 ----------
+  // 「已完成全部」勾选框：勾上=留引子（退出清理密码与审阅数据），
+  // 取消勾选=删引子（退出保留数据）。引子内容不含敏感信息。
+  //
+  // 前后端分离（?api=）时必须带 Bearer，否则请求打到后端是未认证的 401 ——
+  // 表现是勾选框每次刷新都回到未勾、点一下弹"设置失败"。这个接口不是普通查询，
+  // 漏了鉴权头不会像图片那样只是不显示，而是**看起来能用实际没生效**。
+  function setupDoneToggle() {
+    var cb = $("done-all");
+    if (!cb) return;
+    fetch(U("/api/session/done"), { cache: "no-store", headers: authHeaders() }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) {
+      cb.checked = !!(d && d.done);
+    }).catch(function () {});
+
+    cb.onchange = function () {
+      var want = cb.checked;
+      cb.checked = !want;               // 先回到原状态，等确认后再落定
+      var apply = function () {
+        fetch(U("/api/session/done"), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ done: want })
+        }).then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          cb.checked = want;
+          toast(want ? "已记录：关闭时清理密码与审阅数据" : "已取消：关闭时保留数据");
+        }).catch(function (e) {
+          toast("设置失败：" + e.message);
+        });
+      };
+      if (want) {
+        confirmDo("勾选「已完成全部」后，关闭服务时会<b>清理超管密码与审阅记录</b>，下次启动是全新状态。确定吗？", apply, true);
+      } else {
+        apply();
+      }
+    };
+  }
+
   function bindEvents() {
     var lbClose = $("lb-close");
     if (lbClose) lbClose.onclick = closeLightbox;
@@ -2825,6 +3276,25 @@ html.is-phone #name-ok { min-height: 44px; }
     if ($("btn-folder-reject")) $("btn-folder-reject").onclick = function () { folderDecide(2); };
     $("btn-root").onclick = openRootModal;
     $("btn-help").onclick = openHelp;
+    // 服务器地址：前后端分离时在前端页面上改后端地址（写 localStorage 后重载）
+    var srvBtn = $("btn-server");
+    if (srvBtn) {
+      srvBtn.onclick = function () {
+        askText("服务器地址", "后端地址；留空 = 同源。例：http://192.168.1.9:8080",
+          API_BASE || "", function (v) {
+            v = String(v || "").trim().replace(/\/+$/, "");
+            if (v && !isTrustedApiBase(v)) {
+              toast("服务器地址不在允许范围内（仅同源、本机、局域网或白名单来源）");
+              return;
+            }
+            try {
+              if (v) localStorage.setItem("medreview.api", v);
+              else localStorage.removeItem("medreview.api");
+            } catch (e) {}
+            location.reload();
+          });
+      };
+    }
     if ($("btn-quality")) {
       $("btn-quality").onclick = function () {
         S.quality = S.quality === "orig" ? "preview" : "orig";
@@ -2875,6 +3345,8 @@ html.is-phone #name-ok { min-height: 44px; }
       });
     };
 
+    bindPortrait();
+
     // 下载相关（仅下载页存在这些按钮）
     var b1 = $("btn-zip");
     if (b1) b1.onclick = function () { doZip(""); };
@@ -2885,19 +3357,329 @@ html.is-phone #name-ok { min-height: 44px; }
     var b4 = $("btn-list");
     if (b4) b4.onclick = function () {
       if (!ensureToken()) return;
-      location.href = U("/api/export?folder=" + S.folderId + "&recursive=1&t=" + encodeURIComponent(S.token));
+      location.href = dlURL("/api/export?folder=" + S.folderId + "&recursive=1");
     };
     // 问题清单 CSV：QC 检出问题的文件（损坏/重复/空镜/脏污/模糊/曝光/噪点），
     // 含本目录及子目录。损坏的排最前（服务端已按此排序）。
     var bqr = $("btn-qc-report");
     if (bqr) bqr.onclick = function () {
       if (!ensureToken()) return;
-      location.href = U("/api/qc-report?folder=" + S.folderId + "&recursive=1&t=" + encodeURIComponent(S.token));
+      location.href = dlURL("/api/qc-report?folder=" + S.folderId + "&recursive=1");
     };
     var b5 = $("btn-copy");
     if (b5) b5.onclick = function () { openCopyModal(); };
+    var bShare = $("btn-share");
+    if (bShare) bShare.onclick = onShare;
 
     bindResync();
+  }
+
+  // 一键生成分享链接：选好失效方式（按次 / 按小时 / 按天）后签发一个一次性 token，
+  // 把完整链接交给同事即可下载，无需给主口令。只有主口令持有者（S.isMaster）能看到按钮。
+  var shareDefaults = { use: 10, hour: 1, day: 1 };
+  var shareMax = { use: 1000, hour: 720, day: 30 };
+  var shareUnits = { use: "次", hour: "小时", day: "天" };
+  var shareLabels = {
+    use: "按次：累计下载 N 次后失效",
+    hour: "按小时：N 小时后失效",
+    day: "按天：N 天后失效"
+  };
+
+  // ---------- QC 判定阈值调节（检测算法零改动，只调"是/否"那条线） ----------
+  // 行定义：[key, 中文名, 一句白话(悬停提示), 方向]。范围/步长来自后端 specs（单一事实源）。
+  var TH_ROWS = [
+    ["blurLapStd", "模糊", "画面越糊越容易判模糊（指标：拉普拉斯标准差）", "调大→更严"],
+    ["noiseFloor", "噪点", "噪点越重越容易判噪点（指标：平坦区噪声底线）", "调大→更宽松"],
+    ["blankStd", "空镜", "画面越单调越容易判空镜（指标：灰度标准差）", "调大→更严"],
+    ["expUnder", "欠曝", "画面整体越暗越容易判欠曝", "调大→更严"],
+    ["expOver", "过曝", "画面整体越亮越容易判过曝", "调大→更宽松"],
+    ["shakeRms", "抖动", "帧间晃动越大越容易判抖动", "调大→更宽松"],
+    ["dupSim", "重复", "两张相似度高于此值判重复（如 0.9 = 90% 相似就算）", "调大→更严"]
+  ];
+
+  var thProg = null; // 阈值重跑进度态 {total,done,num,fill}；null = 没有正在展示的进度
+
+  function openThresholdModal() {
+    api("/api/qc/thresholds").then(function (d) {
+      if (!d.available) { toast("QC 不可用（缺 ffmpeg），无法调阈值"); return; }
+      showThresholdModal(d);
+    }).catch(function (e) { toast("读取阈值失败: " + e.message + netHint(e)); });
+  }
+
+  function showThresholdModal(d) {
+    var specs = d.specs || {};
+    var defaults = d.defaults || {};
+    var draft = {};
+    TH_ROWS.forEach(function (row) {
+      var v = Number(d.current[row[0]]);
+      if (!isFinite(v)) v = Number(defaults[row[0]]);
+      draft[row[0]] = v;
+    });
+    el.modalTitle.textContent = "调节 QC 判定阈值";
+    el.modalBody.innerHTML = "";
+
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    hint.style.fontSize = "12.5px";
+    hint.style.marginBottom = "6px";
+    hint.textContent = "只调「是/否」判定线，检测算法不变。默认值经实拍校准（宁漏勿滥）；应用后按新阈值重新检测全部文件。";
+    el.modalBody.appendChild(hint);
+
+    var rows = {};
+    TH_ROWS.forEach(function (row) {
+      var key = row[0], sp = specs[key] || {};
+      var line = document.createElement("div");
+      line.className = "th-row";
+      var name = document.createElement("span");
+      name.className = "th-name";
+      name.textContent = row[1];
+      name.title = row[2];
+      var rng = document.createElement("input");
+      rng.type = "range";
+      rng.min = sp.min; rng.max = sp.max; rng.step = sp.step;
+      rng.value = draft[key];
+      var num = document.createElement("input");
+      num.type = "number";
+      num.min = sp.min; num.max = sp.max; num.step = sp.step;
+      num.value = draft[key];
+      var dir = document.createElement("span");
+      dir.className = "th-dir";
+      dir.textContent = row[3];
+      var reset = document.createElement("button");
+      reset.className = "btn th-reset";
+      reset.textContent = "默认";
+      reset.title = "恢复校准默认值 " + defaults[key];
+      reset.onclick = function () {
+        rng.value = defaults[key];
+        num.value = defaults[key];
+        draft[key] = Number(defaults[key]);
+      };
+      rng.oninput = function () { num.value = rng.value; draft[key] = Number(rng.value); };
+      num.onchange = function () {
+        var v = Number(num.value);
+        if (!isFinite(v)) v = draft[key];
+        if (v < sp.min) v = sp.min;
+        if (v > sp.max) v = sp.max;
+        num.value = v;
+        rng.value = v;
+        draft[key] = v;
+      };
+      line.appendChild(name);
+      line.appendChild(rng);
+      line.appendChild(num);
+      line.appendChild(dir);
+      line.appendChild(reset);
+      el.modalBody.appendChild(line);
+      rows[key] = { rng: rng, num: num };
+    });
+
+    var foot = document.createElement("div");
+    foot.className = "modal-foot";
+    var cancel = document.createElement("button");
+    cancel.className = "btn";
+    cancel.textContent = "取消";
+    cancel.onclick = closeModal;
+    var resetAll = document.createElement("button");
+    resetAll.className = "btn";
+    resetAll.textContent = "全部恢复默认";
+    resetAll.onclick = function () {
+      TH_ROWS.forEach(function (row) {
+        rows[row[0]].rng.value = defaults[row[0]];
+        rows[row[0]].num.value = defaults[row[0]];
+        draft[row[0]] = Number(defaults[row[0]]);
+      });
+    };
+    var apply = document.createElement("button");
+    apply.className = "btn primary";
+    apply.textContent = "应用并重新检测";
+    apply.onclick = function () {
+      var body = {};
+      TH_ROWS.forEach(function (row) { body[row[0]] = draft[row[0]]; });
+      apply.disabled = true;
+      api("/api/qc/thresholds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(function (res) {
+        if (!res.requeued) { closeModal(); toast("阈值未变化，无需重新检测"); return; }
+        showThresholdProgress(res.requeued);
+      }).catch(function (e) {
+        apply.disabled = false;
+        var m = (e && e.message) || "";
+        if (/loopback|127\.0\.0\.1|403/i.test(m)) toast("调阈值只允许在本机（127.0.0.1）操作");
+        else toast("应用失败: " + m + netHint(e));
+      });
+    };
+    foot.appendChild(cancel);
+    foot.appendChild(resetAll);
+    foot.appendChild(apply);
+    el.modalBody.appendChild(foot);
+    showModal();
+  }
+
+  // 应用后：弹窗切换成进度态（SSE 每广播一张的 qc 事件计一次数），跑完自动关。
+  // 用户可点「后台运行」提前关闭——后台继续跑，徽标仍会就地刷新。
+  function showThresholdProgress(total) {
+    el.modalTitle.textContent = "正在按新阈值重新检测";
+    el.modalBody.innerHTML = "";
+    var num = document.createElement("div");
+    num.className = "th-prog-num";
+    num.textContent = "0 / " + total;
+    var bar = document.createElement("div");
+    bar.className = "th-prog-bar";
+    var fill = document.createElement("div");
+    fill.className = "th-prog-fill";
+    bar.appendChild(fill);
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    hint.style.fontSize = "12.5px";
+    hint.textContent = "可以点「后台运行」先回去审阅，跑完徽标自动刷新。视频多时会慢一些。";
+    el.modalBody.appendChild(num);
+    el.modalBody.appendChild(bar);
+    el.modalBody.appendChild(hint);
+    var foot = document.createElement("div");
+    foot.className = "modal-foot";
+    var bg = document.createElement("button");
+    bg.className = "btn";
+    bg.textContent = "后台运行";
+    bg.onclick = function () { thProg = null; closeModal(); toast("重新检测转入后台，完成后徽标自动刷新"); };
+    foot.appendChild(bg);
+    el.modalBody.appendChild(foot);
+    thProg = { total: total, done: 0, num: num, fill: fill };
+    updateThresholdProgress();
+    showModal();
+  }
+
+  function updateThresholdProgress() {
+    if (!thProg) return;
+    thProg.num.textContent = thProg.done + " / " + thProg.total;
+    thProg.fill.style.transform = "scaleX(" + (thProg.total ? thProg.done / thProg.total : 0) + ")";
+    if (thProg.done >= thProg.total) {
+      var t = thProg.total;
+      thProg = null;
+      toast("QC 重新检测完成（" + t + " 个），徽标已更新");
+      setTimeout(function () { closeModal(); }, 600);
+    }
+  }
+
+  // ---------- 骨架屏（拉数据空窗期占位；sweep 用 transform，遵守动效红线） ----------
+  function showSkeleton() {
+    if (document.querySelector(".skel-card")) return;
+    var cols = S.cols || 4, colW = S.colW || 220, gap = S.gap || 10;
+    var cellH = S.cellH || 200, rowH = S.rowH || (cellH + gap);
+    for (var i = 0; i < 8; i++) {
+      var d = document.createElement("div");
+      d.className = "skel-card";
+      d.style.left = (i % cols) * (colW + gap) + "px";
+      d.style.top = Math.floor(i / cols) * (rowH + gap) + "px";
+      d.style.width = colW + "px";
+      d.style.height = cellH + "px";
+      el.grid.appendChild(d);
+    }
+  }
+  function removeSkeleton() {
+    var sk = document.querySelectorAll(".skel-card");
+    for (var i = 0; i < sk.length; i++) sk[i].remove();
+  }
+
+  function onShare() {
+    if (!S.isMaster) { toast("需要以主口令登录后才能生成分享链接"); return; }
+    el.modalTitle.textContent = "生成分享链接";
+    el.modalBody.innerHTML = "";
+
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    hint.innerHTML = "选择这个分享链接的失效方式，然后点「生成」。对方点开即可下载素材中标记为「保留」的文件。";
+    el.modalBody.appendChild(hint);
+
+    var row = document.createElement("div");
+    row.className = "share-cfg";
+    el.modalBody.appendChild(row);
+
+    var sel = document.createElement("select");
+    sel.className = "btn";
+    [["use", shareLabels.use], ["hour", shareLabels.hour], ["day", shareLabels.day]].forEach(function (p) {
+      var o = document.createElement("option"); o.value = p[0]; o.textContent = p[1]; sel.appendChild(o);
+    });
+    var num = document.createElement("input");
+    num.type = "number"; num.min = "1"; num.max = String(shareMax.use); num.className = "share-num"; num.value = shareDefaults.use;
+    var unit = document.createElement("span");
+    unit.className = "share-unit"; unit.textContent = " " + shareUnits.use;
+    sel.onchange = function () {
+      num.value = shareDefaults[sel.value];
+      num.max = String(shareMax[sel.value]);
+      unit.textContent = " " + shareUnits[sel.value];
+    };
+    row.appendChild(sel); row.appendChild(num); row.appendChild(unit);
+
+    var foot = document.createElement("div");
+    foot.className = "modal-foot";
+    var cancel = document.createElement("button");
+    cancel.className = "btn"; cancel.textContent = "取消"; cancel.onclick = closeModal;
+    var gen = document.createElement("button");
+    gen.className = "btn primary"; gen.textContent = "生成链接";
+    gen.onclick = function () {
+      var mode = sel.value;
+      var value = parseInt(num.value, 10);
+      if (!value || value < 1) value = 1;
+      api("/api/dl-share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: mode, value: value })
+      }).then(function (d) {
+        showShareResult(d);
+      }).catch(function (e) {
+        var m = (e && e.message) || "";
+        if (/403|Forbidden/i.test(m)) toast("需要以主口令登录后才能生成分享链接");
+        else toast("生成分享链接失败: " + m);
+      });
+    };
+    foot.appendChild(cancel); foot.appendChild(gen);
+    el.modalBody.appendChild(foot);
+    showModal();
+  }
+
+  // 生成成功：展示完整链接 + 一键复制 + 失效说明。
+  function showShareResult(d) {
+    // 前后端分离时分享链接要指向后端（download.html 由后端提供），否则同事打不开
+    var full = (API_BASE || location.origin) + (d.url || "/download.html?s=" + (d.token || ""));
+    el.modalTitle.textContent = "分享链接已生成";
+    el.modalBody.innerHTML = "";
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    var p1 = document.createElement("p");
+    p1.textContent = "把这个链接发给同事，对方点开即可下载素材中标记为「保留」的文件。";
+    var p2 = document.createElement("p");
+    p2.className = "sub";
+    p2.textContent = d.note || "链接用满即废，无需撤回。";
+    var row = document.createElement("div");
+    row.id = "share-link-row";
+    row.className = "share-link-row";
+    hint.appendChild(p1);
+    hint.appendChild(p2);
+    hint.appendChild(row);
+    el.modalBody.appendChild(hint);
+    var inp = document.createElement("input");
+    inp.type = "text"; inp.readOnly = true; inp.value = full;
+    var copyBtn = document.createElement("button");
+    copyBtn.className = "btn primary"; copyBtn.textContent = "复制";
+    copyBtn.onclick = function () {
+      inp.select();
+      var done = function () { toast("已复制链接"); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(full).then(done, function () {
+          try { document.execCommand("copy"); done(); }
+          catch (e) { toast("复制失败，请手动复制"); }
+        });
+      } else {
+        try { document.execCommand("copy"); done(); }
+        catch (e) { toast("复制失败，请手动复制"); }
+      }
+    };
+    row.appendChild(inp);
+    row.appendChild(copyBtn);
+    showModal();
+    inp.focus(); inp.select();
   }
 
   // 由服务端直接复制文件到本机目录：不经过浏览器、不打包，大批量素材最快的路径
@@ -3013,7 +3795,7 @@ html.is-phone #name-ok { min-height: 44px; }
     foot.appendChild(cancel);
     foot.appendChild(ok);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function afterClaimChange() {
@@ -3100,7 +3882,7 @@ html.is-phone #name-ok { min-height: 44px; }
     foot.appendChild(cancel);
     foot.appendChild(ok);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function clearFolderNow() {
@@ -3120,21 +3902,21 @@ html.is-phone #name-ok { min-height: 44px; }
   }
 
   function ensureToken() {
-    if (!S.token) {
-      toast("缺少下载口令，请用带 ?t=口令 的下载页地址打开");
-      return false;
-    }
-    return true;
+    // 同源走 HttpOnly Cookie（/api/dl-login 或 /api/dl-share-adopt），
+    // 跨源走内存 Bearer 或 ?s= 透传；不再要求 localStorage 里有 ?t= 口令。
+    if (S.canDownload || S.token || S.shareToken) return true;
+    toast("缺少下载权限，请用主口令或分享链接打开下载页");
+    return false;
   }
 
   // 流式下载必须走导航跳转，不能用 fetch + blob——80G 会在浏览器内存里炸掉
   function doZip(extra) {
     if (!ensureToken()) return;
     if (!S.canDownload) {
-      toast("当前页面没有下载权限，请用带口令的下载页地址打开");
+      toast("当前页面没有下载权限，请用主口令或分享链接打开下载页");
       return;
     }
-    var url = U("/api/zip?folder=" + S.folderId + "&t=" + encodeURIComponent(S.token) + extra);
+    var url = dlURL("/api/zip?folder=" + S.folderId + extra);
     toast("开始打包，浏览器会接管下载…");
     location.href = url;
   }
@@ -3208,7 +3990,7 @@ html.is-phone #name-ok { min-height: 44px; }
     foot.appendChild(cancel);
     foot.appendChild(ok);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function openHelp() {
@@ -3234,14 +4016,86 @@ html.is-phone #name-ok { min-height: 44px; }
       "<p><b>控制台</b>：本机/局域网地址、<b>本次的下载口令</b>、服务端实时日志、停止服务都在<b>本地控制台</b>看。命令行版（medreview.exe）直接显示在黑窗口里；无黑窗版（medreview_ui.exe）双击会弹出一个<b>本地桌面窗口</b>（不是网页），里面有这些信息，还有「打开下载页」「停止服务」按钮。</p>" +
       "<p>多人协作：目录被某人认领后，其他人<b>对这个目录里的文件</b>只能查看不能修改（只锁这一层，父目录被认领不影响子目录）。认领人会显示在左侧对应目录名旁边，你自己的会显示成「我」。重复点同一个标记不会再提示「被他人认领」—— 那只是没变化。</p>" +
       "</div>";
-    el.modal.classList.add("on");
+    showModal();
   }
 
-  function closeModal() { el.modal.classList.remove("on"); }
+  function closeModal() { el.modal.classList.remove("on"); syncOverlayClass(); }
 
-  function confirmDo(msg, fn) {
+  // 灯箱/弹窗/名字门禁打开时给 body 打标：竖屏底部操作条与旋转提示条统统让位，
+  // 避免 z-index 压住弹窗按钮造成"点了没反应/穿透"。CSS 里相应规则隐藏它们。
+  function syncOverlayClass() {
+    var on = !!(el.lightbox && el.lightbox.classList.contains("on")) ||
+      !!(el.modal && el.modal.classList.contains("on")) ||
+      !!(el.nameGate && el.nameGate.classList.contains("on"));
+    document.body.classList.toggle("overlay-open", on);
+  }
+
+  function showModal() {
+    el.modal.classList.add("on");
+    syncOverlayClass();
+  }
+
+  // askText：应用内文本输入弹窗。不用 window.prompt —— 移动端样式丑、会阻塞
+  // 主线程，而且安卓 WebView 里经常被禁。
+  function askText(title, hint, value, onOk) {
+    el.modalTitle.textContent = title;
+    el.modalBody.innerHTML = "";
+    var d = document.createElement("div");
+    d.className = "hint";
+    d.style.fontSize = "13px";
+    d.textContent = hint;
+    var row = document.createElement("div");
+    row.className = "modal-foot";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.value = value || "";
+    input.style.flex = "1";
+    input.style.minWidth = "220px";
+    input.style.padding = "6px 8px";
+    input.style.borderRadius = "6px";
+    input.style.border = "1px solid #3a4a5e";
+    input.style.background = "#141b24";
+    input.style.color = "inherit";
+    var no = document.createElement("button");
+    no.className = "btn";
+    no.textContent = "取消";
+    no.onclick = closeModal;
+    var yes = document.createElement("button");
+    yes.className = "btn primary";
+    yes.textContent = "确定";
+    yes.onclick = function () { closeModal(); onOk(input.value); };
+    row.appendChild(input);
+    row.appendChild(no);
+    row.appendChild(yes);
+    el.modalBody.appendChild(d);
+    el.modalBody.appendChild(row);
+    showModal();
+    setTimeout(function () { input.focus(); input.select(); }, 30);
+  }
+
+  // rich=true 时只解析受控的 <b>...</b>（仅 :2108 的「已完成全部」确认用），
+  // 其余确认文案一律按纯文本渲染，避免目录名/文件名注入 HTML。
+  function confirmDo(msg, fn, rich) {
     el.modalTitle.textContent = "确认";
-    el.modalBody.innerHTML = '<div class="hint" style="font-size:13px">' + msg + "</div>";
+    el.modalBody.innerHTML = "";
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    hint.style.fontSize = "13px";
+    if (rich && typeof msg === "string") {
+      msg.split(/(<b>[\s\S]*?<\/b>)/g).forEach(function (part) {
+        if (!part) return;
+        if (/^<b>[\s\S]*?<\/b>$/.test(part)) {
+          var b = document.createElement("b");
+          b.textContent = part.slice(3, -4);
+          hint.appendChild(b);
+        } else {
+          hint.appendChild(document.createTextNode(part));
+        }
+      });
+    } else {
+      hint.textContent = msg == null ? "" : String(msg);
+    }
+    el.modalBody.appendChild(hint);
     var foot = document.createElement("div");
     foot.className = "modal-foot";
     var no = document.createElement("button");
@@ -3255,18 +4109,21 @@ html.is-phone #name-ok { min-height: 44px; }
     foot.appendChild(no);
     foot.appendChild(yes);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   // ---------- 状态与 SSE ----------
   function loadStatus() {
     return api("/api/status").then(function (st) {
       S.canDownload = !!st.canDownload;
+      S.isMaster = !!st.isMaster;
       S.totals = st.totals || null; // 全库口径（与仪表盘同一份 totalsSnapshot）
       updateTreeBar();
       S.folderRel = st.root || "";
       if (st.root) el.crumb.textContent = st.root.split(/[\\/]/).pop() || st.root;
       el.crumb.title = st.root || "未设置";
+      // 「生成分享链接」只有主口令持有者（不是分享链接接收方）才看得到
+      if (el.shareBtn) el.shareBtn.hidden = !S.isMaster;
       updateScan(st.scan);
       return st;
     }).catch(function (e) { toast("无法连接服务: " + e.message + netHint(e)); });
@@ -3295,9 +4152,20 @@ html.is-phone #name-ok { min-height: 44px; }
     if (S.es) { try { S.es.close(); } catch (e) {} }
     var es = new EventSource(U("/api/events"));
     S.es = es;
+    var esHadOpen = false;
+    es.onopen = function () {
+      if (esHadOpen) resync(); // 断线重连后补一次全量对账（服务端事件无 Last-Event-ID）
+      esHadOpen = true;
+    };
     es.onmessage = function (ev) {
       var d;
       try { d = JSON.parse(ev.data); } catch (e) { return; }
+      if (d.type === "init") {
+        // 缓冲满时 events.go 会推一帧 init 全量快照顶替丢失的增量；
+        // 审阅页不消费 dashboard 区块，直接触发 resync 重新拉 status/files/folders。
+        resync();
+        return;
+      }
       if (d.type === "scan") {
         updateScan(d.data);
         if (!d.data.running) {
@@ -3353,7 +4221,7 @@ html.is-phone #name-ok { min-height: 44px; }
         }
       }
     };
-    es.onerror = function () { /* 浏览器会自动重连 */ };
+    es.onerror = function () { /* 浏览器会自动重连；重连成功后 onopen 补一次 resync */ };
   }
 
   // 手机切后台会掉 SSE；服务端事件没有 id: / Last-Event-ID，慢订阅者的事件会被直接丢掉

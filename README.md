@@ -101,8 +101,8 @@ go build -tags gui -ldflags "-H=windowsgui" -o medreview_ui.exe .
 - **飞牛 fnOS 安装包（`.fpk`）**：模板在 `packaging/fnos/`，一条命令可复现打包（checksum 自动按 `md5(app.tgz)` 计算）：
   ```bash
   ./build-linux.sh --slim
-  python _verify/_pack_fnos.py 1.6.1 --changelog "v1.6.1: ..."
-  # -> dist/medreview-1.6.1-fnos-x86_64.fpk
+  python _verify/_pack_fnos.py 1.6.2 --changelog "v1.6.2: ..."
+  # -> dist/medreview-1.6.2-fnos-x86_64.fpk
   ```
 - **系统服务**：`packaging/linux/medreview.service` 是可直接改用的 systemd 模板（改路径、用户、素材目录即可）。
 - **硬件加速**：QC 解码的 `auto` 候选为 `cuda → qsv → vaapi`；`-qcdec` 也接受 `vaapi`（设备节点默认自动找 `/dev/dri/renderD128…131`，可用 `MEDREVIEW_VAAPI_DEVICE` 覆盖）。编码仍为 `nvenc` / `qsv` / CPU 三档，VAAPI 编码尚未接入。
@@ -144,7 +144,7 @@ medreview -api-only -addr 0.0.0.0:8080 -root /media -db /data/medreview.db
 - **账号怎么改密码**：登录后进 `/admin.html`，底部「账号」块填当前密码 + 新密码（≥8 位）即可，无需重启；改完下次登录生效。
 - **超管**：`-admin alice,bob`（或在 `users.json` 的 `"admins":["alice"]` 里写）指定超管。超管在仪表盘「账号 → 用户管理」里可以：新增用户、重置任意用户密码、设/撤超管、删除用户。保护规则：不能删自己、最后一个超管不能被删除或降级；所有操作写入审计日志。超管身份**每次请求现查**，撤销立即生效。
 - **单超管 + 每次启动输密码**：`-admin-user demo` 会在启动时询问该账号密码（输入不回显），只保留这一个超管、密码只存在内存里（不写 users.json）。适合"就一个管理员"的场景：`medreview -public -admin-user admin`，启动时输密码即可。此模式下不提供用户管理界面（没有 users 文件）；需要管用户时再配合 `-auth-file`。
-- **首次配置向导（推荐，无需记参数）**：运行一次 `medreview -setup`，会依次问「超管数量 → 每个账号 → 密码（不回显、输两次）」，写入**数据库同目录的 `users.json`**；之后正常启动即可——程序发现这个文件就自动启用登录。`start.bat` / `start.sh` 已经把这一问接进流程：问完 GPU 会问超管数量，填 >0 就自动跑向导。**再次运行是合并而不是覆盖**：已有账号原样保留，同名账号的密码被更新（这也是给老账号改密码的正规路径）。要关闭登录：填 `0`，向导会列出已有账号个数并要求确认 `y` 才删除；非交互环境（管道/服务）读不到确认时默认保留。
+- **首次配置向导（推荐，无需记参数）**：运行一次 `medreview -setup`，会依次问「超管数量 → 每个账号 → 密码（不回显、输两次）」，写入**数据库同目录的 `users.json`**；之后正常启动即可——程序发现这个文件就自动启用登录。`start.bat` / `start.sh` 已经把这一问接进流程：`start.bat` 问完 GPU 加速后会问超管数量；`start.sh` 不问 GPU，依次问素材目录、下载口令、端口后就问超管数量（也可直接用 `-setup` 配置）。填 >0 就自动跑向导。**再次运行是合并而不是覆盖**：已有账号原样保留，同名账号的密码被更新（这也是给老账号改密码的正规路径）。要关闭登录：填 `0`，向导会列出已有账号个数并要求确认 `y` 才删除；非交互环境（管道/服务）读不到确认时默认保留。
 - **可选：临时超管**：给 `-setup` 加 `-ephemeral`（或设 `MEDREVIEW_EPHEMERAL=1`）时，`users.json` 会标 `"ephemeral": true`，正常退出即删除。默认不开启——现在清理由下面的「已完成全部」引子决定。
 - **「已完成全部」引子**：审阅页侧栏（进度下方）有勾选框。勾上 = 留一个**不含任何敏感信息**的引子文件（内容只是 `done`），退出时清理**超管密码与审阅数据**（users.json、审阅库、自动导出的 CSV）；没勾 = 什么都不清。强杀没走退出流程也没关系：下次启动先读引子，有就补清理。勾选会有二次确认；取消勾选即删引子。
 - ⚠️ **公网部署前必读** [`docs/design/public-deployment.md`](docs/design/public-deployment.md)：媒体接口本身无鉴权，必须有认证层（内置 `-public` 或反向代理）。
@@ -196,7 +196,7 @@ packaging/linux/     systemd 服务模板
 | `-tags "wails,production"` | WebView2 本地窗口 | 窗口内容为 HTML/CSS，可就地改素材根目录 / 端口 / 口令；`desktop` 非必需、可省略 |
 | `-tags gui` | 纯 Win32 控件窗口 | WebView2 不可用时的兜底 |
 
-ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprobe.exe` 通过 `go:embed` 编入二进制；磁盘上 `tools/ffmpeg/` 存在时优先使用磁盘版本，否则首次启动释放到 `%LocalAppData%\medreview\tools\ffmpeg\`（按文件大小比对决定是否重新释放）。因此二进制体积约 265 MB（Windows exe 实测 276,729,344 字节）属预期。
+ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprobe.exe` 通过 `go:embed` 编入二进制；磁盘上 `tools/ffmpeg/` 存在时优先使用磁盘版本，否则首次启动释放到 `%LocalAppData%\medreview\tools\ffmpeg\`（按文件大小比对决定是否重新释放）。因此二进制体积约 270 MiB（Windows exe 实测 282,996,224 字节）属预期。
 
 ## 5. 运行参数
 
@@ -289,7 +289,7 @@ check_qc.py                QC 检测器与阈值行为
 | --- | --- | --- |
 | 素材可被局域网任意设备读取 | **高** | 审阅页必须能看图才能标记，因此媒体接口无鉴权。同一 Wi-Fi 内任何人可浏览、下载全部素材。**仅在受信任网络中使用**，不要把服务端口暴露到公网、公司大网或不可信 Wi-Fi |
 | 标记可被任意设备修改 | 中 | 无鉴权写入，恶意或误操作可篡改结论。建议用于可信团队；需要强约束时应置于独立网段 |
-| 下载口令泄露面 | 中 | 口令出现在 URL 查询串、`urls.txt`、运行日志与浏览器历史。已设置 `Referer-Policy: no-referrer` 防止跳转外泄；口令每次启动随机，重启即失效 |
+| 下载口令泄露面 | 中 | 默认不出现在 URL；显式开启 `-allow-query-token` 时才可能出现在查询串；另见 `urls.txt`、运行日志与浏览器历史。已设置 `Referer-Policy: no-referrer` 防止跳转外泄；口令每次启动随机，重启即失效 |
 | 明文传输 | 中 | 服务为 HTTP，无 TLS。局域网内口令与素材内容均明文传输 |
 | ffmpeg 解码不受信任素材 | 中 | 启动与换目录后会自动预热（解码）素材。ffmpeg 历史上存在编解码器 CVE。**只审阅可信来源的素材** |
 | 本地数据库未加密 | 中 | `medreview.db` 明文保存审阅结论与批注名，应视为敏感数据，与程序一同保管，不要随意外传 |
@@ -314,7 +314,7 @@ check_qc.py                QC 检测器与阈值行为
 - Linux 为自建 headless 形态（见 2.3）：单文件版内嵌工具，精简版需自行提供 `tools/ffmpeg/`。
 - macOS 同为自建 headless（见 2.4）：内嵌 ffmpeg（ImageMagick 需 brew），无桌面窗口、无硬件加速。
 - WebView2 版在部分环境会出现渲染进程崩溃循环；不稳定时请使用控制台版。
-- 转码缓存关闭程序时清空，下次启动需重新转码（`--vkeep` 可保留）。
+- 转码缓存关闭程序时清空，下次启动需重新转码（`-vkeep` 可保留）。
 - 单实例使用同一端口；端口被占用时启动失败并给出提示。
 - 素材目录内的软链接、稀疏文件不在支持范围内。
 
@@ -423,6 +423,11 @@ Runtime: Windows 10/11 x64 (Chinese systems; the launcher prompts are GBK-encode
 
 ### 2.2 Building from source
 
+> All platforms use `CGO_ENABLED=0`: AI inference uses the pure-Go ONNX Runtime binding (purego),
+> **no gcc / MinGW and no separate `qcai.exe`**. The main program re-launches itself with
+> `-qcai-worker` as an inference child process to isolate native-library crashes. Each platform
+> embeds its own ONNX Runtime shared library (Windows `.dll` / Linux `.so` / macOS `.dylib`, ORT 1.23.x).
+>
 Prerequisites:
 
 1. Go 1.26+ (no CGO, no gcc needed).
@@ -460,8 +465,8 @@ The repository builds a GUI-less Linux binary in two flavours:
 - **fnOS (飞牛) package (`.fpk`)**: templates live in `packaging/fnos/`; reproducible build (checksum = `md5(app.tgz)` computed automatically):
   ```bash
   ./build-linux.sh --slim
-  python _verify/_pack_fnos.py 1.6.1 --changelog "v1.6.1: ..."
-  # -> dist/medreview-1.6.1-fnos-x86_64.fpk
+  python _verify/_pack_fnos.py 1.6.2 --changelog "v1.6.2: ..."
+  # -> dist/medreview-1.6.2-fnos-x86_64.fpk
   ```
 - **Service**: `packaging/linux/medreview.service` is a ready-to-adapt systemd unit (adjust paths, user, media root).
 - **Hardware acceleration**: QC decoding tries `cuda → qsv → vaapi` in `auto` mode; `-qcdec` also accepts `vaapi` (the device node is auto-detected at `/dev/dri/renderD128…131`, override with `MEDREVIEW_VAAPI_DEVICE`). Encoding still offers `nvenc` / `qsv` / CPU only; VAAPI encoding is not wired up yet.
@@ -500,9 +505,10 @@ medreview -api-only -addr 0.0.0.0:8080 -root /media -db /data/medreview.db
 - **Docker**: `docker build -t medreview .`; mount media read-only at `/media` and data at `/data`.
 - **Public mode (built-in auth)**: `-public -auth user:password` enables a login page, signed sessions, login rate limiting, CSRF checks, and a JSONL audit log; add `-tls-cert/-tls-key` to serve HTTPS directly. Anonymous access is blocked without a reverse proxy.
 - **Accounts**: a single account is just `-auth user:password`. For multiple accounts, run `medreview -hash-pass -` (reads the password from stdin so it stays out of shell history), put the bcrypt hashes into `users.json` as `{"users":{"alice":"$2a$10$..."}}`, and start with `-auth-file users.json`. Changes require a restart; pin `-session-key` to keep sessions valid across restarts. When started with `-auth-file`, signed-in users can change their own password under **Dashboard → Account** (old password verified, `users.json` rewritten atomically, audit logged).
+- **Changing your password**: after signing in, open `/admin.html` and fill in the "Account" section at the bottom with your current password and a new password (at least 8 characters). No restart is needed; the new password takes effect at the next login.
 - **Super admin**: pass `-admin alice,bob` (or put `"admins":["alice"]` in `users.json`). Super admins get a **Users** panel in the dashboard to create users, reset any password, promote/demote admins, and delete users. Guard rails: you cannot delete yourself, and the last admin cannot be deleted or demoted. Every action is audit-logged, and admin status is checked per request so revocation applies immediately.
 - **Single admin with a startup prompt**: `-admin-user demo` asks for that account's password at startup (input is not echoed), keeps exactly one super admin, and holds the password in memory only (never written to `users.json`). For a "just one administrator" deployment: `medreview -public -admin-user admin`. This mode has no user-management panel (there is no users file); combine with `-auth-file` if you need to manage users.
-- **First-run wizard (recommended, no flags to remember)**: run `medreview -setup` once. It asks for the number of admins, then each account and password (not echoed, entered twice), and writes `users.json` **next to the database**. Normal starts then pick it up automatically and require login. `start.bat` / `start.sh` already ask for the admin count right after the GPU question and run the wizard when it is greater than zero. **Re-running it merges instead of overwriting**: existing accounts are kept and only same-name accounts get a new password (this is also the supported way to reset an old account). To turn login off, answer `0`; the wizard shows how many accounts exist and requires a `y` confirmation before deleting. In a non-interactive context (pipe/service) where the confirmation cannot be read, the file is kept.
+- **First-run wizard (recommended, no flags to remember)**: run `medreview -setup` once. It asks for the number of admins, then each account and password (not echoed, entered twice), and writes `users.json` **next to the database**. Normal starts then pick it up automatically and require login. `start.bat` / `start.sh` already include this question: `start.bat` asks about GPU acceleration and then the admin count, while `start.sh` has no GPU question — it asks for the media folder, download token, and port, then the admin count (or configure admins directly with `-setup`). Enter a value greater than zero to run the wizard automatically. **Re-running it merges instead of overwriting**: existing accounts are kept and only same-name accounts get a new password (this is also the supported way to reset an old account). To turn login off, answer `0`; the wizard shows how many accounts exist and requires a `y` confirmation before deleting. In a non-interactive context (pipe/service) where the confirmation cannot be read, the file is kept.
 - **Optional ephemeral admin**: run `-setup -ephemeral` (or set `MEDREVIEW_EPHEMERAL=1`) to mark `users.json` with `"ephemeral": true`, which deletes it on a normal exit. It is off by default — cleanup is now driven by the "Finished all" marker below.
 - **"Finished all" marker**: the review page's sidebar has a checkbox under the progress area. Checking it writes a marker file that contains **no sensitive data** (just `done`), and shutdown cleans the admin passwords and review data (`users.json`, the review DB, the auto-exported CSV). Unchecked means nothing is deleted. Even if the process is killed before exiting, the next start reads the marker first and performs the cleanup. Unchecking removes the marker.
 - ⚠️ **Read [`docs/design/public-deployment.md`](docs/design/public-deployment.md) before exposing it to the internet**: media endpoints are unauthenticated by design, so some auth layer (built-in `-public` or a reverse proxy) is mandatory.
@@ -554,7 +560,7 @@ The three builds are mutually exclusive; build tags select `buildMode`:
 | `-tags "wails,production"` | WebView2 desktop window | HTML/CSS UI; can change media root / port / token in place; `desktop` is optional |
 | `-tags gui` | Pure Win32 controls | Fallback when WebView2 is unavailable |
 
-ffmpeg embedding (Windows): `ffmpeg.exe` and `ffprobe.exe` under `tools/ffmpeg/` are compiled into the binary via `go:embed`. If `tools/ffmpeg/` exists on disk it takes precedence; otherwise the tools are extracted to `%LocalAppData%\medreview\tools\ffmpeg\` on first start (re-extracted when file sizes differ). A binary size of ~265 MB (Windows exe measured 276,729,344 bytes) is therefore expected.
+ffmpeg embedding (Windows): `ffmpeg.exe` and `ffprobe.exe` under `tools/ffmpeg/` are compiled into the binary via `go:embed`. If `tools/ffmpeg/` exists on disk it takes precedence; otherwise the tools are extracted to `%LocalAppData%\medreview\tools\ffmpeg\` on first start (re-extracted when file sizes differ). A binary size of ~270 MiB (Windows exe measured 282,996,224 bytes) is therefore expected.
 
 ## 5. Runtime flags
 
@@ -647,7 +653,7 @@ There is also `go test -run 'TestSetRoot|TestSetToken|TestRebind'`, covering run
 | --- | --- | --- |
 | Media readable by any device on the LAN | **High** | The review page must be able to show images to mark them, so media endpoints have no auth. Anyone on the same Wi-Fi can browse and download all media. **Use only on a trusted network**; never expose the port to the internet, a corporate WAN, or untrusted Wi-Fi |
 | Marks modifiable by any device | Medium | Unauthenticated writes; malicious or accidental changes can alter decisions. Use with a trusted team; isolate on a dedicated subnet when stronger guarantees are needed |
-| Download token exposure | Medium | The token appears in URL query strings, `urls.txt`, runtime logs, and browser history. `Referer-Policy: no-referrer` prevents referrer leakage; the token is random per start and dies on restart |
+| Download token exposure | Medium | The token does not appear in URLs by default; it can appear in query strings only when `-allow-query-token` is explicitly enabled; see also `urls.txt`, runtime logs, and browser history. `Referer-Policy: no-referrer` prevents referrer leakage; the token is random per start and dies on restart |
 | Plaintext transport | Medium | HTTP only, no TLS. Tokens and media travel in cleartext on the LAN |
 | ffmpeg decoding untrusted media | Medium | Warm-up (decoding) runs automatically on start and folder changes. ffmpeg has a history of codec CVEs. **Only review media from trusted sources** |
 | Unencrypted local database | Medium | `medreview.db` stores decisions and reviewer names in plaintext; treat it as sensitive, keep it with the program, and do not share it |
@@ -672,7 +678,7 @@ There is also `go test -run 'TestSetRoot|TestSetToken|TestRebind'`, covering run
 - Linux is supported as a self-built headless binary (see 2.3): the single-file build embeds the tools, the slim build needs `tools/ffmpeg/` alongside.
 - macOS is also a self-built headless target (see 2.4): ffmpeg is embedded (ImageMagick via brew), no desktop window, CPU only.
 - The WebView2 build may hit renderer crash loops in some environments; use the console build when unstable.
-- The transcode cache is cleared when the program exits; the next start transcodes again (`--vkeep` keeps it).
+- The transcode cache is cleared when the program exits; the next start transcodes again (`-vkeep` keeps it).
 - A single instance per port; if the port is taken, startup fails with a message.
 - Symlinks and sparse files inside the media folder are unsupported.
 
@@ -694,18 +700,17 @@ Quality checks (QC) are the **visual annotation layer** of the review workflow: 
 | shake | **Video** back-and-forth global motion between frames (stabilization check) | RMS amplitude (1 px ≈ 1.5% of the frame) |
 | **ai** | Lightweight model (MobileNetV3-Small) verdict on blur / noise / dirt; runs on **both images and videos** (5 sampled frames, averaged); **off by default, needs `-qc-ai`** | Three sigmoid scores |
 
-> **Default thresholds are the 98th percentile of real photos (≈2% false positives), not the synthetic
-> validation quantiles** — synthetic negatives are far cleaner than real photos (applying noise=0.184 to
-> real photos gave 5.8% FPR). Current defaults: **blur 0.86 / noise 0.29 / dirt 0.66**
+> **AI detector measurement (2026-11-07)**: on 150 **held-out** real photos (local media library),
+> the score distributions were blur p95=0.674 / p99=0.898 / max=0.911, noise p95=0.273 / p99=0.379 / max=0.687,
+> dirt p95=0.393 / p99=0.829 / max=0.941.
+> **Default thresholds are the p98 of real photos (≈2% false positives), not the synthetic
+> validation quantiles**: synthetic negatives are far cleaner than real photos, so applying them
+> directly is badly biased (measured noise=0.184 gave a 5.8% false-positive rate on real photos).
+> Current defaults: **blur 0.86 / noise 0.29 / dirt 0.66**
 > (model cnn-20261108-135354, 20 epochs / 8000 patches).
-
-> **Earlier measurement (2026-11-07)**: on 150 **held-out** real photos, the score distributions were
-> blur p95=0.674 / p99=0.898 / max=0.911, noise p95=0.273 / p99=0.379 / max=0.687,
-> dirt p95=0.393 / p99=0.829 / max=0.941. The current defaults (**blur 0.86 / noise 0.29 / dirt 0.66**, see above) are the p98 of real photos (≈2% FPR), not above p99/max,
-> so **hits are rare on real material** — a deliberate "prefer misses" choice. In particular **blur
-> overlaps real bokeh almost completely** (clean photos already score 0.957 on defocused backgrounds),
-> so it cannot be separated from real blur in a single frame. Lower `aiBlur` / `aiNoise` / `aiDirt`
-> (0.05-0.99) in the dashboard if you want more sensitivity.
+> In particular **blur overlaps heavily with real depth-of-field bokeh** (the highest blur score on a
+> clean photo was 0.957 — a defocused background), so a single frame cannot reliably separate them.
+> Lower `aiBlur` / `aiNoise` / `aiDirt` (0.05–0.99) in the dashboard for higher sensitivity.
 
 > **Calibration note**: these (rule) thresholds are **not yet calibrated against real-world footage**. The current policy is "prefer misses over false positives", with 2–3× headroom so normal photos are not flagged. Calibrate on a real media set before a formal release.
 

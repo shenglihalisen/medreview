@@ -1,5 +1,5 @@
 appname               = local.medreview
-version               = 1.5.0
+version               = 1.6.2
 display_name          = medreview 素材审阅
 desc                  = 局域网素材审阅：浏览/标记/打包下载，QC 质量检测、审阅进度、手机端滑动审阅。
 arch                  = x86_64
@@ -14,4 +14,4 @@ checkport             = false
 ctl_stop              = true
 desktop_uidir         = ui
 desktop_applaunchname = local.medreview.Application
-changelog             = v1.5.0：AI 检测扩展到 Linux / macOS / fnOS；去掉 cgo 与独立 qcai.exe，全平台 CGO_ENABLED=0 单文件。
+changelog             = v1.6.2：新增飞牛 fnOS .fpk 可复现打包脚本与模板（checksum=md5(app.tgz)）；build-linux.sh --slim 默认输出 dist/medreview-linux-amd64-slim，不再覆盖单文件版。

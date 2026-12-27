@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -20,6 +21,10 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// tmpSeq 视频转码临时文件全局唯一序号：换目录/重扫取消旧轮后立即启动新轮时，
+// 旧 goroutine 的延迟删除绝不会误删新轮正在写的同名 .part。
+var tmpSeq uint64
 
 // VideoService 把浏览器放不了的视频（主要是 HEVC/H.265）转成 H.264 预览并缓存，
 // 让审阅页在浏览器里能直接播放。
@@ -1177,7 +1182,7 @@ func (v *VideoService) transcode(ctx context.Context, f *FileItem, pi probeInfo,
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", err
 	}
-	tmp := out + ".part"
+	tmp := fmt.Sprintf("%s.part.%d", out, atomic.AddUint64(&tmpSeq, 1))
 	defer os.Remove(tmp)
 
 	// 目标尺寸按 720p 算：较小的一边封顶 720，另一边等比。源本来就小就不缩放、不放大。
@@ -1215,7 +1220,12 @@ func (v *VideoService) transcode(ctx context.Context, f *FileItem, pi probeInfo,
 		"-f", "mp4",
 		tmp,
 	)
-	cmd := exec.CommandContext(ctx, v.ffmpeg, args...)
+	// 单文件独立超时：ctx 只由换目录/退出取消，损坏流卡死会永久占住 worker。
+	// 超时后 CommandContext 会 Kill ffmpeg，本轮按失败处理并清理本次唯一 tmp。
+	timeout := transcodeTimeout(pi.dur)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, v.ffmpeg, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -1257,6 +1267,13 @@ func (v *VideoService) transcode(ctx context.Context, f *FileItem, pi probeInfo,
 		v.notifyChange()
 	}
 	if err := cmd.Wait(); err != nil {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			log.Printf("视频转码超时 [%s]: 超过 %s，已终止 ffmpeg", f.Name, timeout)
+			return "", fmt.Errorf("ffmpeg 转码超时（%s）", timeout)
+		}
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("ffmpeg 转码已取消: %w", ctx.Err())
+		}
 		// 把 ffmpeg 的真正原因也落日志：只记 "Conversion failed!" 这种没信息量的
 		// 尾行，事后根本没法定位，只能手动重跑一遍 ffmpeg（实测踩过两次）。
 		log.Printf("视频转码失败 [%s]: %s", f.Name, errorLine(stderr.String()))
@@ -1266,6 +1283,24 @@ func (v *VideoService) transcode(ctx context.Context, f *FileItem, pi probeInfo,
 		return "", err
 	}
 	return dims, nil
+}
+
+// transcodeTimeout 计算单个视频的转码超时上限。
+// 默认 10 分钟，长视频按 2× 时长 + 2 分钟放宽；
+// 可用环境变量 MEDREVIEW_TRANSCODE_TIMEOUT_MIN（浮点分钟，>0）精确覆盖（含测试用短超时）。
+func transcodeTimeout(dur float64) time.Duration {
+	if v := os.Getenv("MEDREVIEW_TRANSCODE_TIMEOUT_MIN"); v != "" {
+		if mins, err := strconv.ParseFloat(v, 64); err == nil && mins > 0 && mins <= 1440 {
+			return time.Duration(mins * float64(time.Minute))
+		}
+	}
+	d := 10 * time.Minute
+	if dur > 0 {
+		if byDur := time.Duration(dur*2*float64(time.Second)) + 2*time.Minute; byDur > d {
+			d = byDur
+		}
+	}
+	return d
 }
 
 func tailLine(s string) string {

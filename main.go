@@ -45,7 +45,25 @@ func checkAddr(addr string) error {
 	return nil
 }
 
+// enforcePublicModeFlags -public 下不允许关闭下载与 URL 口令校验：
+// -open-dl 会把下载权限校验整个关掉，-allow-query-token 会把口令写进 URL，
+// 两者与「公网模式」的安全默认值直接冲突。强制关闭并打日志，避免同时传参
+// 时静默裸奔。
+func enforcePublicModeFlags(public, openDL, allowQueryToken bool) (bool, bool) {
+	if !public {
+		return openDL, allowQueryToken
+	}
+	if openDL || allowQueryToken {
+		log.Println("-public 与 -open-dl / -allow-query-token 冲突：已强制关闭下载校验豁免与 URL 口令")
+	}
+	return false, false
+}
+
 func main() {
+	// Windows 控制台切 UTF-8：start.bat 跑在 CP936，不切会导致中文提示乱码、
+	// 中文密码按 GBK 读入后与网页端 UTF-8 密码哈希不匹配。
+	setupConsoleCodePage()
+
 	// AI 推理 worker：主程序把自己再启动一次，隔离原生库崩溃（见 ai_worker.go）。
 	// 必须在全局 flag 解析之前拦截，否则 -lib/-stdin 会被 main 的参数集吃掉。
 	if len(os.Args) > 1 && os.Args[1] == "-qcai-worker" {
@@ -204,14 +222,24 @@ func main() {
 	//    探不动 → 库原样留着（下面 bind() 会给「端口已被占用」的人话提示并退出）；
 	//    探得动 → 没人在用 → 此刻 openDB 还没跑，删得干干净净。
 	//    特例：用户显式写了 -db <文件> 时视为要跨重启保留，无论端口情况都不清库。
+	var dbLock *sessionLock
 	if ln, verr := net.Listen("tcp", *addr); verr != nil {
 		log.Printf("端口被占用（%s），跳过本次清库 —— 不碰上一个实例的数据库", *addr)
 	} else {
 		_ = ln.Close()
-		if dbExplicit {
-			log.Printf("显式指定了 -db=%s，保留数据库（启动不清库，跨重启持久化）", *dbPath)
+		// 光靠端口不够：第二实例换个端口也能探通，却仍指向同一个默认 medreview.db。
+		// 同目录的 <db>.lock 独占锁由活实例全程持有，拿不到就谁也不能删。
+		l, lerr := acquireSessionLock(*dbPath)
+		if lerr != nil {
+			log.Printf("数据库 %s 无法取得独占锁（%v），跳过本次清库 —— 不碰上一个实例的数据库", *dbPath, lerr)
 		} else {
-			wipeDB(*dbPath)
+			dbLock = l
+			defer dbLock.Close() // 排在 defer a.Close() 之前注册 → 在 a.Close() 之后才释放
+			if dbExplicit {
+				log.Printf("显式指定了 -db=%s，保留数据库（启动不清库，跨重启持久化）", *dbPath)
+			} else {
+				wipeDB(*dbPath)
+			}
 		}
 	}
 
@@ -246,6 +274,7 @@ func main() {
 			fatalf("-public 需要 -auth user:password、-auth-file users.json 或 -admin-user <名字>（否则没有登录保护）")
 		}
 	}
+	*openDL, *allowQueryToken = enforcePublicModeFlags(*publicMode, *openDL, *allowQueryToken)
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fatalf("-tls-cert 与 -tls-key 必须成对提供")
 	}
@@ -308,7 +337,7 @@ func main() {
 	}
 
 	// 上次会话若勾过「已完成全部」，先把没清干净的补清掉（强杀场景）
-	if maybeCleanupOnStart(cfg) {
+	if maybeCleanupOnStartWithLock(cfg, dbLock) {
 		// 清理会把 users.json 也删掉。如果它是用户用 -auth-file 显式指定的，
 		// 后面 newApp 还会拿这个路径去加载认证，结果就是「读完数据、清完库，
 		// 服务再也起不来」—— 比不清理更糟。
@@ -379,7 +408,7 @@ func main() {
 			LogPath:     logFilePath,
 			Logs:        logRing500,
 			OpenBrowser: openBrowser,
-			Shutdown:    func() { os.Exit(0) },
+			Shutdown:    func() { a.Close(); os.Exit(0) },
 		})
 		return
 

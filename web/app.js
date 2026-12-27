@@ -10,6 +10,8 @@
   var S = {
     mode: "review",
     token: "",
+    queryToken: false, // 口令是否来自 ?t=（仅内存，供跨源 Bearer / -allow-query-token 兼容）
+    shareToken: "",    // ?s= 分享 token（跨源时透传）
     user: "",
     userEntered: false,
     folderId: 1,
@@ -76,35 +78,81 @@
   //   ② 页面由预览面板以 /static-html/... 提供
   // 其余一律用相对路径 —— 手机用内网 IP 访问、服务换端口，都能自动正确。
   // 前后端分离：前端可以部署在任意机器/域名，后端地址按下面的优先级解析
-  //   ① URL 参数 ?api=http://nas:8080（会记进 localStorage，之后不用再带）
-  //   ② localStorage["medreview.api"]（"服务器地址…"里设置过）
+  //   ① URL 参数 ?api=http://nas:8080（仅可信来源才记进 localStorage）
+  //   ② localStorage["medreview.api"]（"服务器地址…"里设置过，同样校验）
   //   ③ 离线演示页的 DEMO.apiBase
   //   ④ file:// 或预览面板（/static-html/…）→ 回落到本机 8080
   //   ⑤ 其余（同源部署）→ 空串，走相对路径
+  function cleanBase(v) { return String(v || "").trim().replace(/\/+$/, ""); }
+
+  // 可信 API_BASE 白名单：同源、回环、私有网段（与后端 allowedOrigin 对齐），
+  // 以及显式配置的来源（window.__MR_API_ORIGINS__ / localStorage["medreview.api.allow"]）。
+  // 不可信的地址会被忽略，不写 localStorage，也绝不附带 Bearer / ?t= / ?s= 凭据。
+  function isTrustedApiBase(v) {
+    var base = cleanBase(v);
+    if (!base) return true;
+    if (!/^https?:\/\//i.test(base)) return false;
+    var u;
+    try { u = new URL(base); } catch (e) { return false; }
+    if (u.username || u.password) return false;
+    if (u.origin === location.origin) return true;
+    var host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true;
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (m) {
+      var a = +m[1], b = +m[2];
+      return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    }
+    if (/^f[cd][0-9a-f]{2}:/i.test(host)) return true; // IPv6 ULA
+    var allow = [];
+    try {
+      if (Array.isArray(window.__MR_API_ORIGINS__)) allow = allow.concat(window.__MR_API_ORIGINS__);
+      allow = allow.concat(JSON.parse(localStorage.getItem("medreview.api.allow") || "[]"));
+    } catch (e) {}
+    return allow.some(function (o) { return cleanBase(o) === u.origin; });
+  }
+
   var API_BASE = (function () {
-    function clean(v) { return String(v || "").trim().replace(/\/+$/, ""); }
+    function stripApiParam() {
+      try {
+        var u = new URL(location.href);
+        if (u.searchParams.has("api")) {
+          u.searchParams.delete("api");
+          history.replaceState(null, "", u.pathname + u.search + u.hash);
+        }
+      } catch (e) {}
+    }
     try {
       var q = new URLSearchParams(location.search).get("api");
       if (q) {
-        localStorage.setItem("medreview.api", clean(q));
-        return clean(q);
+        var b = cleanBase(q);
+        if (isTrustedApiBase(b)) {
+          try { localStorage.setItem("medreview.api", b); } catch (e) {}
+          return b;
+        }
+        stripApiParam(); // 不可信的 ?api= 直接丢弃，防止配置投毒
       }
     } catch (e) {}
     try {
-      var saved = localStorage.getItem("medreview.api");
-      if (saved) return clean(saved);
+      var saved = cleanBase(localStorage.getItem("medreview.api"));
+      if (saved) {
+        if (isTrustedApiBase(saved)) return saved;
+        localStorage.removeItem("medreview.api");
+      }
     } catch (e) {}
-    if (DEMO && DEMO.apiBase !== undefined) return DEMO.apiBase;
+    if (DEMO && DEMO.apiBase !== undefined && isTrustedApiBase(DEMO.apiBase)) return DEMO.apiBase;
     if (location.protocol === "file:" || /^\/static-html\//.test(location.pathname)) {
       return "http://127.0.0.1:8080";
     }
     return "";
   })();
 
-  // 跨源时 fetch 要带 Authorization 才能过下载鉴权；同源仍然走 cookie。
+  function canSendCreds() { return isTrustedApiBase(API_BASE); }
+
+  // 跨源时 fetch 要带 Authorization 才能过下载鉴权；同源仍然走 HttpOnly cookie。
   function authHeaders(extra) {
     var h = extra || {};
-    if (API_BASE && S.token) h["Authorization"] = "Bearer " + S.token;
+    if (canSendCreds() && API_BASE && S.token) h["Authorization"] = "Bearer " + S.token;
     return h;
   }
 
@@ -257,11 +305,27 @@
     opts.headers = opts.headers || {};
     // HTTP 头只允许 ISO-8859-1；用户名可能是中文，必须编码，否则 fetch 直接抛异常
     opts.headers["X-User"] = encodeURIComponent(S.user);
-    if (S.token) path += (path.indexOf("?") >= 0 ? "&" : "?") + "t=" + encodeURIComponent(S.token);
+    // 主口令不再进 URL：同源走 /api/dl-login 种的 HttpOnly Cookie；
+    // 跨源（可信 API_BASE）走 Bearer，分享链接走 ?s= 透传。
+    if (canSendCreds() && API_BASE) {
+      if (S.token) opts.headers["Authorization"] = "Bearer " + S.token;
+      else if (S.shareToken) path += (path.indexOf("?") >= 0 ? "&" : "?") + "s=" + encodeURIComponent(S.shareToken);
+    }
     return fetch(U(path), opts).then(function (r) {
       if (!r.ok) return r.text().then(function (t) { throw new Error(t || r.statusText); });
       return r.json();
     });
+  }
+
+  // 导航跳转（zip / 清单导出）带不了 Authorization 头：同源靠 Cookie，
+  // 可信跨源才透传 ?s= 或（显式开启 -allow-query-token 时）?t=。
+  function dlURL(path) {
+    var url = U(path);
+    if (canSendCreds() && API_BASE) {
+      if (S.shareToken) url += (url.indexOf("?") >= 0 ? "&" : "?") + "s=" + encodeURIComponent(S.shareToken);
+      else if (S.token && S.queryToken) url += (url.indexOf("?") >= 0 ? "&" : "?") + "t=" + encodeURIComponent(S.token);
+    }
+    return url;
   }
 
   function toast(msg) {
@@ -309,8 +373,26 @@
 
     var q = new URLSearchParams(location.search);
     var tk = q.get("t");
-    if (tk) { S.token = tk; try { localStorage.setItem("mr_token", tk); } catch (e) {} }
-    else { try { S.token = localStorage.getItem("mr_token") || ""; } catch (e) {} }
+    var sk = q.get("s");
+
+    // ?t= 主口令：一次交换 HttpOnly Cookie（同源），跨源则留在内存里做 Bearer。
+    // 绝不持久化到 localStorage，也不再给后续请求拼 ?t=。
+    // 后端默认关闭 ?t= 直连，但 /api/dl-login 始终可用，所以这条通路对
+    // -allow-query-token 开/关都兼容。
+    if (tk && canSendCreds()) { S.token = tk; S.queryToken = true; }
+    // ?s= 分享链接：同源调 /api/dl-share-adopt 种 HttpOnly Cookie，
+    // 跨源则在 api() / 下载跳转里透传 &s=。
+    if (sk && canSendCreds()) S.shareToken = sk;
+
+    // 凭据一旦 adoption 完成就从地址栏抹掉，避免留在历史/Referer/截图里
+    if ((tk || sk) && canSendCreds()) {
+      try {
+        var cleanUrl = new URL(location.href);
+        cleanUrl.searchParams.delete("t");
+        cleanUrl.searchParams.delete("s");
+        history.replaceState(null, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      } catch (e) {}
+    }
 
     // 仪表盘深链：?folder=<目录 id>&filter=pending|keep|reject|all
     // （仪表盘点某个目录的"待审 12"就能直接落到那堆文件上）
@@ -339,31 +421,55 @@
       }
     } catch (e2) {}
 
-    // 每次打开/刷新都必须重新登记批注名，且不能跳过：
-    // 不读缓存、不写名字缓存（cookie 只作服务端兜底），刷新就一定重填。
-    // 同一页面生命周期内没有改名入口 —— 要改只能刷新。
-    openNameGate(function (name) {
-      S.user = (name || "").trim();
-      S.userEntered = true;
-      try { localStorage.removeItem("mr_user"); } catch (e) {}
-      try { document.cookie = "mr_user=" + encodeURIComponent(S.user) + ";path=/;max-age=864000"; } catch (e) {}
+    // 先做凭据交换（种 Cookie），再进名字门禁与主流程，避免初次请求未带鉴权。
+    var adopt = Promise.resolve();
+    if (tk && canSendCreds()) {
+      adopt = adopt.then(function () {
+        return fetch(U("/api/dl-login"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: tk })
+        }).then(function (r) { return r.json().catch(function () { return {}; }); })
+          .then(function (d) { if (!d || !d.ok) toast("下载口令无效或已过期，请从入口页重新登录"); })
+          .catch(function () {});
+      });
+    }
+    if (sk && canSendCreds()) {
+      adopt = adopt.then(function () {
+        return fetch(U("/api/dl-share-adopt?s=" + encodeURIComponent(sk)))
+          .then(function (r) { return r.json().catch(function () { return {}; }); })
+          .then(function (d) { if (!d || !d.ok) toast("分享链接无效或已过期"); })
+          .catch(function () {});
+      });
+    }
 
-      buildStaticUI();
-      bindEvents();
-      setupDoneToggle();
-      setupGuides();
-      setupDirtToggle();
+    adopt.then(function () {
+      // 每次打开/刷新都必须重新登记批注名，且不能跳过：
+      // 不读缓存、不写名字缓存（cookie 只作服务端兜底），刷新就一定重填。
+      // 同一页面生命周期内没有改名入口 —— 要改只能刷新。
+      openNameGate(function (name) {
+        S.user = (name || "").trim();
+        S.userEntered = true;
+        try { localStorage.removeItem("mr_user"); } catch (e) {}
+        try { document.cookie = "mr_user=" + encodeURIComponent(S.user) + ";path=/;max-age=864000"; } catch (e) {}
 
-      loadStatus().then(function () {
-        if (!(qFolder > 0)) S.folderId = 1;
-        return loadTree(0);
-      }).then(function () {
-        renderTree();
-        // 初始目录：URL 参数 > 离线演示页的 DEMO.startFolder > 根目录
-        return selectFolder(qFolder > 0 ? qFolder : ((DEMO && DEMO.startFolder) || 1));
-      }).catch(function (e) { toast("加载失败: " + e.message + netHint(e)); });
+        buildStaticUI();
+        bindEvents();
+        setupDoneToggle();
+        setupGuides();
+        setupDirtToggle();
 
-      connectSSE();
+        loadStatus().then(function () {
+          if (!(qFolder > 0)) S.folderId = 1;
+          return loadTree(0);
+        }).then(function () {
+          renderTree();
+          // 初始目录：URL 参数 > 离线演示页的 DEMO.startFolder > 根目录
+          return selectFolder(qFolder > 0 ? qFolder : ((DEMO && DEMO.startFolder) || 1));
+        }).catch(function (e) { toast("加载失败: " + e.message + netHint(e)); });
+
+        connectSSE();
+      });
     });
   }
 
@@ -379,11 +485,13 @@
     el.nameInput.value = "";
     el.nameOk.disabled = true;
     el.nameGate.classList.add("on");
+    syncOverlayClass();
 
     var submit = function () {
       var v = (el.nameInput.value || "").trim();
       if (!v) return;                       // 强制模式不接受空
       el.nameGate.classList.remove("on");
+      syncOverlayClass();
       var cb = S.nameGateDone;
       S.nameGateDone = null;
       onDone(v);
@@ -824,7 +932,7 @@
   function loadMore() {
     if (S.loading || !S.hasMore) return Promise.resolve();
     S.loading = true;
-    var url = U("/api/files?folder=" + S.folderId) + "&limit=" + S.page + "&filter=" + S.filter;
+    var url = "/api/files?folder=" + S.folderId + "&limit=" + S.page + "&filter=" + S.filter;
     // 父目录的文件只在第一页带出来（服务端也只在没翻页时追加），避免重复
     if (S.cursorId === 0 && S.withParent) url += "&withParent=1";
     if (S.cursorId > 0) url += "&afterName=" + encodeURIComponent(S.cursorName) + "&afterId=" + S.cursorId;
@@ -1669,6 +1777,7 @@
 
   function closeLightbox() {
     el.lightbox.classList.remove("on");
+    syncOverlayClass();
     el.lbBody.innerHTML = "";
     var qcb = document.getElementById("lb-qc");
     if (qcb) qcb.remove();   // 徽标条跟着关，不留游离节点
@@ -1847,7 +1956,7 @@
     var fid = S.folderId;
     var acc = [], afterName = "", afterId = 0;
     var page = function () {
-      var p = U("/api/files?folder=" + fid) + "&limit=300&filter=pending";
+      var p = "/api/files?folder=" + fid + "&limit=300&filter=pending";
       if (afterId > 0) p += "&afterName=" + encodeURIComponent(afterName) + "&afterId=" + afterId;
       return api(p).then(function (d) {
         var arr = d.files || [];
@@ -2003,6 +2112,9 @@
     if (!IS_PHONE) return;
     var html = document.documentElement;
 
+    // 抽屉/遮罩/手势监听无条件绑定（显隐由 CSS 的 .portrait 控制），
+    // 不能在首屏非竖屏时提前 return —— 否则横屏转竖屏后 ☰ 与手势全部失效。
+    // 只有提示条的显示逻辑依赖当前是否竖屏，单独在下面条件化。
     // ① 竖屏提示条：默认显示（HTML 里是 hidden，这里按需取消），
     //    用户点「继续竖屏」后记住选择，下次进来不再打扰。
     var gate = $("rotate-gate");
@@ -2036,8 +2148,6 @@
       // 横屏侧按钮不存在（下载页没这三个）时静默跳过
       if (src && dst) dst.onclick = function () { src.onclick(); };
     });
-
-    if (!isPortrait()) return;
 
     // ② 文件树抽屉
     var mask = $("drawer-mask");
@@ -2105,7 +2215,7 @@
         });
       };
       if (want) {
-        confirmDo("勾选「已完成全部」后，关闭服务时会<b>清理超管密码与审阅记录</b>，下次启动是全新状态。确定吗？", apply);
+        confirmDo("勾选「已完成全部」后，关闭服务时会<b>清理超管密码与审阅记录</b>，下次启动是全新状态。确定吗？", apply, true);
       } else {
         apply();
       }
@@ -2276,6 +2386,10 @@
         askText("服务器地址", "后端地址；留空 = 同源。例：http://192.168.1.9:8080",
           API_BASE || "", function (v) {
             v = String(v || "").trim().replace(/\/+$/, "");
+            if (v && !isTrustedApiBase(v)) {
+              toast("服务器地址不在允许范围内（仅同源、本机、局域网或白名单来源）");
+              return;
+            }
             try {
               if (v) localStorage.setItem("medreview.api", v);
               else localStorage.removeItem("medreview.api");
@@ -2315,7 +2429,7 @@
       if (S.claimedBy && S.claimedBy !== S.user) { toast("该目录已被 " + S.claimedBy + " 认领"); return; }
       var releasing = (S.claimedBy === S.user);
       el.claimBtn.disabled = true;
-      var url = U(releasing ? "/api/claim/release" : "/api/claim");
+      var url = releasing ? "/api/claim/release" : "/api/claim";
       var body = releasing ? { folderId: S.folderId }
         : { folderId: S.folderId, user: S.user };
       api(url, {
@@ -2346,14 +2460,14 @@
     var b4 = $("btn-list");
     if (b4) b4.onclick = function () {
       if (!ensureToken()) return;
-      location.href = U("/api/export?folder=" + S.folderId + "&recursive=1&t=" + encodeURIComponent(S.token));
+      location.href = dlURL("/api/export?folder=" + S.folderId + "&recursive=1");
     };
     // 问题清单 CSV：QC 检出问题的文件（损坏/重复/空镜/脏污/模糊/曝光/噪点），
     // 含本目录及子目录。损坏的排最前（服务端已按此排序）。
     var bqr = $("btn-qc-report");
     if (bqr) bqr.onclick = function () {
       if (!ensureToken()) return;
-      location.href = U("/api/qc-report?folder=" + S.folderId + "&recursive=1&t=" + encodeURIComponent(S.token));
+      location.href = dlURL("/api/qc-report?folder=" + S.folderId + "&recursive=1");
     };
     var b5 = $("btn-copy");
     if (b5) b5.onclick = function () { openCopyModal(); };
@@ -2503,7 +2617,7 @@
     foot.appendChild(resetAll);
     foot.appendChild(apply);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   // 应用后：弹窗切换成进度态（SSE 每广播一张的 qc 事件计一次数），跑完自动关。
@@ -2536,7 +2650,7 @@
     el.modalBody.appendChild(foot);
     thProg = { total: total, done: 0, num: num, fill: fill };
     updateThresholdProgress();
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function updateThresholdProgress() {
@@ -2625,20 +2739,29 @@
     };
     foot.appendChild(cancel); foot.appendChild(gen);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   // 生成成功：展示完整链接 + 一键复制 + 失效说明。
   function showShareResult(d) {
-    var full = location.origin + d.url; // d.url = /download.html?s=xxx
+    // 前后端分离时分享链接要指向后端（download.html 由后端提供），否则同事打不开
+    var full = (API_BASE || location.origin) + (d.url || "/download.html?s=" + (d.token || ""));
     el.modalTitle.textContent = "分享链接已生成";
-    el.modalBody.innerHTML =
-      '<div class="hint">' +
-      "<p>把这个链接发给同事，对方点开即可下载素材中标记为「保留」的文件。</p>" +
-      '<p class="sub">' + (d.note || "链接用满即废，无需撤回。") + "</p>" +
-      '<div id="share-link-row" class="share-link-row"></div>' +
-      "</div>";
-    var row = $("share-link-row");
+    el.modalBody.innerHTML = "";
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    var p1 = document.createElement("p");
+    p1.textContent = "把这个链接发给同事，对方点开即可下载素材中标记为「保留」的文件。";
+    var p2 = document.createElement("p");
+    p2.className = "sub";
+    p2.textContent = d.note || "链接用满即废，无需撤回。";
+    var row = document.createElement("div");
+    row.id = "share-link-row";
+    row.className = "share-link-row";
+    hint.appendChild(p1);
+    hint.appendChild(p2);
+    hint.appendChild(row);
+    el.modalBody.appendChild(hint);
     var inp = document.createElement("input");
     inp.type = "text"; inp.readOnly = true; inp.value = full;
     var copyBtn = document.createElement("button");
@@ -2658,7 +2781,7 @@
     };
     row.appendChild(inp);
     row.appendChild(copyBtn);
-    el.modal.classList.add("on");
+    showModal();
     inp.focus(); inp.select();
   }
 
@@ -2775,7 +2898,7 @@
     foot.appendChild(cancel);
     foot.appendChild(ok);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function afterClaimChange() {
@@ -2862,7 +2985,7 @@
     foot.appendChild(cancel);
     foot.appendChild(ok);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function clearFolderNow() {
@@ -2882,21 +3005,21 @@
   }
 
   function ensureToken() {
-    if (!S.token) {
-      toast("缺少下载口令，请用带 ?t=口令 的下载页地址打开");
-      return false;
-    }
-    return true;
+    // 同源走 HttpOnly Cookie（/api/dl-login 或 /api/dl-share-adopt），
+    // 跨源走内存 Bearer 或 ?s= 透传；不再要求 localStorage 里有 ?t= 口令。
+    if (S.canDownload || S.token || S.shareToken) return true;
+    toast("缺少下载权限，请用主口令或分享链接打开下载页");
+    return false;
   }
 
   // 流式下载必须走导航跳转，不能用 fetch + blob——80G 会在浏览器内存里炸掉
   function doZip(extra) {
     if (!ensureToken()) return;
     if (!S.canDownload) {
-      toast("当前页面没有下载权限，请用带口令的下载页地址打开");
+      toast("当前页面没有下载权限，请用主口令或分享链接打开下载页");
       return;
     }
-    var url = U("/api/zip?folder=" + S.folderId + "&t=" + encodeURIComponent(S.token) + extra);
+    var url = dlURL("/api/zip?folder=" + S.folderId + extra);
     toast("开始打包，浏览器会接管下载…");
     location.href = url;
   }
@@ -2970,7 +3093,7 @@
     foot.appendChild(cancel);
     foot.appendChild(ok);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   function openHelp() {
@@ -2996,10 +3119,24 @@
       "<p><b>控制台</b>：本机/局域网地址、<b>本次的下载口令</b>、服务端实时日志、停止服务都在<b>本地控制台</b>看。命令行版（medreview.exe）直接显示在黑窗口里；无黑窗版（medreview_ui.exe）双击会弹出一个<b>本地桌面窗口</b>（不是网页），里面有这些信息，还有「打开下载页」「停止服务」按钮。</p>" +
       "<p>多人协作：目录被某人认领后，其他人<b>对这个目录里的文件</b>只能查看不能修改（只锁这一层，父目录被认领不影响子目录）。认领人会显示在左侧对应目录名旁边，你自己的会显示成「我」。重复点同一个标记不会再提示「被他人认领」—— 那只是没变化。</p>" +
       "</div>";
-    el.modal.classList.add("on");
+    showModal();
   }
 
-  function closeModal() { el.modal.classList.remove("on"); }
+  function closeModal() { el.modal.classList.remove("on"); syncOverlayClass(); }
+
+  // 灯箱/弹窗/名字门禁打开时给 body 打标：竖屏底部操作条与旋转提示条统统让位，
+  // 避免 z-index 压住弹窗按钮造成"点了没反应/穿透"。CSS 里相应规则隐藏它们。
+  function syncOverlayClass() {
+    var on = !!(el.lightbox && el.lightbox.classList.contains("on")) ||
+      !!(el.modal && el.modal.classList.contains("on")) ||
+      !!(el.nameGate && el.nameGate.classList.contains("on"));
+    document.body.classList.toggle("overlay-open", on);
+  }
+
+  function showModal() {
+    el.modal.classList.add("on");
+    syncOverlayClass();
+  }
 
   // askText：应用内文本输入弹窗。不用 window.prompt —— 移动端样式丑、会阻塞
   // 主线程，而且安卓 WebView 里经常被禁。
@@ -3035,13 +3172,33 @@
     row.appendChild(yes);
     el.modalBody.appendChild(d);
     el.modalBody.appendChild(row);
-    el.modal.classList.add("on");
+    showModal();
     setTimeout(function () { input.focus(); input.select(); }, 30);
   }
 
-  function confirmDo(msg, fn) {
+  // rich=true 时只解析受控的 <b>...</b>（仅 :2108 的「已完成全部」确认用），
+  // 其余确认文案一律按纯文本渲染，避免目录名/文件名注入 HTML。
+  function confirmDo(msg, fn, rich) {
     el.modalTitle.textContent = "确认";
-    el.modalBody.innerHTML = '<div class="hint" style="font-size:13px">' + msg + "</div>";
+    el.modalBody.innerHTML = "";
+    var hint = document.createElement("div");
+    hint.className = "hint";
+    hint.style.fontSize = "13px";
+    if (rich && typeof msg === "string") {
+      msg.split(/(<b>[\s\S]*?<\/b>)/g).forEach(function (part) {
+        if (!part) return;
+        if (/^<b>[\s\S]*?<\/b>$/.test(part)) {
+          var b = document.createElement("b");
+          b.textContent = part.slice(3, -4);
+          hint.appendChild(b);
+        } else {
+          hint.appendChild(document.createTextNode(part));
+        }
+      });
+    } else {
+      hint.textContent = msg == null ? "" : String(msg);
+    }
+    el.modalBody.appendChild(hint);
     var foot = document.createElement("div");
     foot.className = "modal-foot";
     var no = document.createElement("button");
@@ -3055,7 +3212,7 @@
     foot.appendChild(no);
     foot.appendChild(yes);
     el.modalBody.appendChild(foot);
-    el.modal.classList.add("on");
+    showModal();
   }
 
   // ---------- 状态与 SSE ----------
@@ -3098,9 +3255,20 @@
     if (S.es) { try { S.es.close(); } catch (e) {} }
     var es = new EventSource(U("/api/events"));
     S.es = es;
+    var esHadOpen = false;
+    es.onopen = function () {
+      if (esHadOpen) resync(); // 断线重连后补一次全量对账（服务端事件无 Last-Event-ID）
+      esHadOpen = true;
+    };
     es.onmessage = function (ev) {
       var d;
       try { d = JSON.parse(ev.data); } catch (e) { return; }
+      if (d.type === "init") {
+        // 缓冲满时 events.go 会推一帧 init 全量快照顶替丢失的增量；
+        // 审阅页不消费 dashboard 区块，直接触发 resync 重新拉 status/files/folders。
+        resync();
+        return;
+      }
       if (d.type === "scan") {
         updateScan(d.data);
         if (!d.data.running) {
@@ -3156,7 +3324,7 @@
         }
       }
     };
-    es.onerror = function () { /* 浏览器会自动重连 */ };
+    es.onerror = function () { /* 浏览器会自动重连；重连成功后 onopen 补一次 resync */ };
   }
 
   // 手机切后台会掉 SSE；服务端事件没有 id: / Last-Event-ID，慢订阅者的事件会被直接丢掉

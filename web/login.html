@@ -169,6 +169,10 @@
   var goText = document.getElementById("goText");
   var err = document.getElementById("err");
   var next = new URLSearchParams(location.search).get("next") || "/home.html";
+  // 只允许单个 / 开头的站内相对路径，挡掉 //evil.com、/\evil.com、https:// 等开放重定向
+  if (!/^\/(?!\/)/.test(next) || next.indexOf("\\") >= 0 || next.indexOf("\r") >= 0 || next.indexOf("\n") >= 0) {
+    next = "/home.html";
+  }
   var busy = false;
 
   document.getElementById("host").textContent = location.host;

@@ -26,7 +26,13 @@ func readLine() (string, error) {
 		}
 		return "", fmt.Errorf("没有读到输入")
 	}
-	return strings.TrimRight(stdinScanner.Text(), "\r\n"), nil
+	return stripNewline(stdinScanner.Text()), nil
+}
+
+// stripNewline 只去行尾 \r\n，不 TrimSpace：密码首尾空格是有效字符，
+// 网页端不会裁掉它们，控制台也不能裁，否则中文/带空格密码永远对不上。
+func stripNewline(s string) string {
+	return strings.TrimRight(s, "\r\n")
 }
 
 // promptPassword 打印提示并读密码（终端下不回显）。
@@ -37,5 +43,5 @@ func promptPassword(label string) (string, error) {
 		return "", err
 	}
 	fmt.Fprintln(os.Stderr)
-	return strings.TrimSpace(s), nil
+	return stripNewline(s), nil
 }

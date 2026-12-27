@@ -11,14 +11,12 @@ package main
 // 释放策略：
 //   - 目标位置 %LocalAppData%\medreview\tools\ffmpeg\（桌面/程序目录保持干净，
 //     多个 exe 副本共用一份）；
-//   - 只在「文件缺失或大小对不上」时才释放（内置版本更新后大小会变，自动重释）；
-//   - 先写 .part 再 rename，防止半截文件被并发实例当成品用；
+//   - 只在「文件缺失或大小 / SHA256 对不上」时才释放（内容变化自动重释）；
+//   - 先写唯一 .part 再 rename，防止半截文件被并发实例当成品用；
 //   - 释放失败不致命：返回空串，findTool 继续走 PATH 兜底。
 
 import (
 	"embed"
-	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -62,26 +60,27 @@ func embeddedToolsDir() string {
 	return embeddedPath
 }
 
-// checkEmbedded 检查目标目录里的两个 exe 是否齐全且大小与内嵌版本一致。
+// checkEmbedded 检查目标目录里的两个 exe 是否齐全且大小 + SHA256 与内嵌版本一致。
 // 返回（是否需要释放, 内嵌总字节数）。
 func checkEmbedded(dir string) (bool, int64) {
 	var total int64
 	need := false
 	for _, name := range embeddedFileNames {
-		data, err := fs.Stat(toolsEmbed, filepath.ToSlash(filepath.Join("tools", embeddedDirName, name)))
+		embedPath := filepath.ToSlash(filepath.Join("tools", embeddedDirName, name))
+		data, err := fs.Stat(toolsEmbed, embedPath)
 		if err != nil {
 			return true, 0 // 内嵌资源本身读不到，按需要释放处理（会报错出来）
 		}
 		total += data.Size()
-		st, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || st.Size() != data.Size() {
+		sum, err := embeddedSum(toolsEmbed, embedPath)
+		if err != nil || !cacheMatches(filepath.Join(dir, name), data.Size(), sum) {
 			need = true
 		}
 	}
 	return need, total
 }
 
-// extractEmbedded 把内嵌的两个 exe 释放到 dir（.part + rename 原子落盘）。
+// extractEmbedded 把内嵌的两个 exe 释放到 dir（唯一 .part + rename 原子落盘）。
 func extractEmbedded(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -91,33 +90,11 @@ func extractEmbedded(dir string) error {
 		if err != nil {
 			return err
 		}
-		tmp := filepath.Join(dir, name+".part")
-		dst := filepath.Join(dir, name)
-		if err := copyToFile(src, tmp); err != nil {
-			src.Close()
-			os.Remove(tmp)
-			return fmt.Errorf("写 %s: %w", tmp, err)
-		}
+		werr := writeFileAtomic(filepath.Join(dir, name), src, 0o755)
 		src.Close()
-		// Windows 允许覆盖 rename 前先删旧文件（rename 不能覆盖已存在文件）
-		os.Remove(dst)
-		if err := os.Rename(tmp, dst); err != nil {
-			os.Remove(tmp)
-			return fmt.Errorf("就位 %s: %w", dst, err)
+		if werr != nil {
+			return werr
 		}
 	}
 	return nil
-}
-
-// copyToFile 把 reader 的内容落成一个完整文件。
-func copyToFile(src io.Reader, dst string) error {
-	f, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, src); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

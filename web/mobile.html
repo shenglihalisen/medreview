@@ -444,7 +444,7 @@
       if(items.length<60) S.hasMore=false;
       if(items.length){
         var last=items[items.length-1];
-        S.cursorName=last.name; S.cursorId=last.id;
+        S.cursorName=last.name.toLowerCase(); S.cursorId=last.id;
       }
       renderGrid(items.length===0 && S.cursorId===0);
       S.loading=false;
@@ -648,7 +648,7 @@
 
   function loadVideo(id, body){
     // 触发转码
-    fetch(U('/api/vtrans-warmup?id='+id),{headers:{'X-User':encodeURIComponent(S.user)}}).catch(function(){});
+    api('/api/vtrans-warmup?id='+id).catch(function(){});
     var msg=$('lbMsg'); msg.classList.remove('hidden'); msg.textContent='准备视频…';
     function poll(){
       api('/api/vtrans-status?id='+id).then(function(d){
