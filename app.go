@@ -206,6 +206,9 @@ func newApp(cfg appConfig, logs *logRing, logPath string) (*app, error) {
 		if authCfg.Admins == nil {
 			authCfg.Admins = map[string]bool{}
 		}
+		if authCfg.Roles == nil {
+			authCfg.Roles = map[string]string{}
+		}
 		if len(authCfg.Admins) > 0 {
 			log.Printf("-admin-user 生效：本次只保留超管 %q，忽略 users.json 里的其他超管", a.cfg.adminUser)
 		}

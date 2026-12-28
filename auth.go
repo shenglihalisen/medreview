@@ -54,6 +54,7 @@ type authConfig struct {
 	Enabled    bool
 	Users      map[string]string // 用户名 → bcrypt 哈希
 	Admins     map[string]bool   // 超管名单（可管理其他账号）
+	Roles      map[string]string // 细粒度角色（operator / reviewer / viewer）；admins 成员恒为 admin
 	SessionKey []byte
 	AuditPath  string
 	Secure     bool   // 只走 HTTPS 时置 true（Cookie 加 Secure）
@@ -106,7 +107,7 @@ func (e usersChangeErr) Error() string { return e.msg }
 // 旧实现先改内存、释放锁后再写盘，而且用固定 .tmp 名：并发管理员请求会互相踩
 // 临时文件，落盘失败还会让内存与磁盘分叉。这里把整条链收进同一把锁里，
 // 失败时直接返回、内存一字节不动，调用方按 writeUsersChangeErr 汇报即可。
-func (h *Handler) commitUsers(mutate func(users map[string]string, admins map[string]bool) error) error {
+func (h *Handler) commitUsers(mutate func(users map[string]string, admins map[string]bool, roles map[string]string) error) error {
 	h.auth.usersMu.Lock()
 	defer h.auth.usersMu.Unlock()
 
@@ -120,14 +121,19 @@ func (h *Handler) commitUsers(mutate func(users map[string]string, admins map[st
 			admins[n] = true
 		}
 	}
-	if err := mutate(users, admins); err != nil {
+	roles := make(map[string]string, len(h.authCfg.Roles))
+	for n, v := range h.authCfg.Roles {
+		roles[n] = v
+	}
+	if err := mutate(users, admins, roles); err != nil {
 		return err
 	}
-	if err := persistUsers(h.authCfg.UsersPath, users, admins, h.authCfg.Ephemeral); err != nil {
+	if err := persistUsers(h.authCfg.UsersPath, users, admins, roles, h.authCfg.Ephemeral); err != nil {
 		return err
 	}
 	h.authCfg.Users = users
 	h.authCfg.Admins = admins
+	h.authCfg.Roles = roles
 	return nil
 }
 
@@ -492,6 +498,14 @@ func (h *Handler) authWrap(next http.Handler) http.Handler {
 				}
 			}
 		}
+		// 细粒度角色：按 routeMinRole 表判最低角色（2026-12-29）
+		if min, need := routeMinRole[r.Method+" "+r.URL.Path]; need && roleRank[h.roleOf(user)] < roleRank[min] {
+			h.auth.logAudit(r, user, "role-denied "+r.Method+" "+r.URL.Path, "denied")
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte(`{"error":"权限不足：需要 ` + min + ` 及以上角色","api":1}`))
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -561,7 +575,7 @@ func (h *Handler) securityHeaders(w http.ResponseWriter, r *http.Request) {
 //	-auth-file users.json    多账号：{"users":{"alice":"$2a$..."}}
 //	-session-key <hex>       Cookie 签名密钥；不填则每次启动随机（重启需重新登录）
 func loadAuthConfig(single, file, keyHex, audit, adminsFlag string, secure bool) (authConfig, error) {
-	cfg := authConfig{Users: map[string]string{}, Admins: map[string]bool{}, AuditPath: audit, Secure: secure, UsersPath: file}
+	cfg := authConfig{Users: map[string]string{}, Admins: map[string]bool{}, Roles: map[string]string{}, AuditPath: audit, Secure: secure, UsersPath: file}
 	// 显式可信代理：只能通过环境变量开启，默认空 = 一律不信转发头。
 	// 放在这里而不是 main.go，避免和并行修改启动参数的组冲突。
 	if env := os.Getenv(trustedProxyEnv); strings.TrimSpace(env) != "" {
@@ -577,6 +591,7 @@ func loadAuthConfig(single, file, keyHex, audit, adminsFlag string, secure bool)
 		var doc struct {
 			Users     map[string]string `json:"users"`
 			Admins    []string          `json:"admins"`
+			Roles     map[string]string `json:"roles"`
 			Ephemeral bool              `json:"ephemeral"`
 		}
 		if err := json.Unmarshal(b, &doc); err != nil {
@@ -592,6 +607,20 @@ func loadAuthConfig(single, file, keyHex, audit, adminsFlag string, secure bool)
 			if _, ok := cfg.Users[u]; ok {
 				cfg.Admins[u] = true
 			}
+		}
+		// roles：只认 operator / reviewer / viewer；admin 只认 admins 名单。
+		// 未知值、不存在的用户、admin 同名项一律忽略（向后兼容旧 users.json）
+		for u, r := range doc.Roles {
+			if _, ok := cfg.Users[u]; !ok {
+				continue
+			}
+			if !validRole(r) || r == roleAdmin {
+				continue
+			}
+			cfg.Roles[u] = r
+		}
+		for u := range cfg.Admins {
+			delete(cfg.Roles, u)
 		}
 		cfg.Ephemeral = doc.Ephemeral
 	}
@@ -665,6 +694,7 @@ func (h *Handler) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		"users":     names,
 		"canChange": h.authCfg.UsersPath != "",
 		"admin":     h.isAdmin(me),
+		"role":      h.roleOf(me),
 		"manage":    h.authCfg.UsersPath != "",
 		"ephemeral": h.authCfg.Ephemeral,
 	})
@@ -712,7 +742,7 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.commitUsers(func(users map[string]string, _ map[string]bool) error {
+	if err := h.commitUsers(func(users map[string]string, _ map[string]bool, _ map[string]string) error {
 		if users[me] != hash {
 			return usersChangeErr{http.StatusConflict, "账号已被其他操作修改，请重试"}
 		}
@@ -736,13 +766,24 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 // 临时文件必须用 os.CreateTemp 取唯一名字：旧版固定 path+".tmp"，并发管理员请求
 // 会同时打开同一个文件互相截断。句柄必须在 Rename 前 Close，否则 Windows 上
 // 目标文件被占用时替换会失败（或被火绒/ Defender 短暂锁住时留下半截内容）。
-func persistUsers(path string, users map[string]string, admins map[string]bool, ephemeral bool) error {
+func persistUsers(path string, users map[string]string, admins map[string]bool, roles map[string]string, ephemeral bool) error {
 	var list []string
 	for n := range admins {
 		list = append(list, n)
 	}
 	sort.Strings(list)
 	doc := map[string]any{"users": users, "admins": list}
+	if len(roles) > 0 {
+		rr := make(map[string]string, len(roles))
+		for n, r := range roles {
+			if validRole(r) && r != roleAdmin && r != roleReviewer {
+				rr[n] = r
+			}
+		}
+		if len(rr) > 0 {
+			doc["roles"] = rr
+		}
+	}
 	if ephemeral {
 		doc["ephemeral"] = true
 	}
@@ -790,6 +831,58 @@ func persistUsers(path string, users map[string]string, admins map[string]bool, 
 //   · 超管可增删用户、重置任意用户密码、升降权
 //   · 不能删除自己；不能把最后一个超管降级或删除（避免把自己锁死）
 //   · 所有动作记审计
+
+// 细粒度角色（2026-12-29）。等级 admin > operator > reviewer(默认) > viewer：
+//   admin    超管：管理用户 + 全部权限
+//   operator 操作员：换素材根 / 扫描 / 改阈值 / 清空整夹 / 整夹批量决策 / 导出到任意目录 / 分享
+//   reviewer 审阅员（默认）：打标记 / 认领 / 下载打包 / 分享
+//   viewer   只读：能看列表与预览，所有写操作与下载被拒
+const (
+	roleAdmin    = "admin"
+	roleOperator = "operator"
+	roleReviewer = "reviewer"
+	roleViewer   = "viewer"
+)
+
+var roleRank = map[string]int{roleViewer: 0, roleReviewer: 1, roleOperator: 2, roleAdmin: 3}
+
+func validRole(r string) bool { _, ok := roleRank[r]; return ok }
+
+// roleOf 返回用户实际角色：admins 名单恒为 admin，否则看 Roles，缺省 reviewer。
+// 一次加锁同时读 Admins 与 Roles，避免与持有 usersMu 的调用方形成嵌套锁。
+func (h *Handler) roleOf(name string) string {
+	if !h.authCfg.Enabled || name == "" {
+		return roleReviewer
+	}
+	h.auth.usersMu.Lock()
+	defer h.auth.usersMu.Unlock()
+	if h.authCfg.Admins[name] {
+		return roleAdmin
+	}
+	r := h.authCfg.Roles[name]
+	if !validRole(r) || r == roleAdmin {
+		return roleReviewer
+	}
+	return r
+}
+
+// requireMinRole 校验登录 + 最低角色。未启用认证时直接放行（保持开放局域网模式）。
+func (h *Handler) requireMinRole(w http.ResponseWriter, r *http.Request, min string) (string, bool) {
+	if !h.authCfg.Enabled {
+		return "", true
+	}
+	me := h.sessionUser(r)
+	if me == "" {
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]any{"error": "未登录"})
+		return "", false
+	}
+	if roleRank[h.roleOf(me)] < roleRank[min] {
+		h.auth.logAudit(r, me, "role-denied "+r.Method+" "+r.URL.Path, "denied")
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "权限不足：需要 " + min + " 及以上角色"})
+		return "", false
+	}
+	return me, true
+}
 
 // isAdmin 当前用户是否超管（每次请求现查，撤销立即生效）。
 func (h *Handler) isAdmin(name string) bool {
@@ -846,18 +939,36 @@ func validUserName(n string) bool {
 	return true
 }
 
-// GET /api/admin/users → [{name, admin, self}]
+// GET /api/admin/users → [{name, admin, role, self}]
 func (h *Handler) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	me, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
-	me := h.sessionUser(r)
 	h.auth.usersMu.Lock()
-	out := make([]map[string]any, 0, len(h.authCfg.Users))
+	names := make([]string, 0, len(h.authCfg.Users))
 	for n := range h.authCfg.Users {
-		out = append(out, map[string]any{"name": n, "admin": h.authCfg.Admins[n], "self": n == me})
+		names = append(names, n)
+	}
+	admins := make(map[string]bool, len(h.authCfg.Admins))
+	for n, v := range h.authCfg.Admins {
+		admins[n] = v
+	}
+	roles := make(map[string]string, len(h.authCfg.Roles))
+	for n, v := range h.authCfg.Roles {
+		roles[n] = v
 	}
 	h.auth.usersMu.Unlock()
+	out := make([]map[string]any, 0, len(names))
+	for _, n := range names {
+		role := roleReviewer
+		if admins[n] {
+			role = roleAdmin
+		} else if v := roles[n]; validRole(v) && v != roleAdmin {
+			role = v
+		}
+		out = append(out, map[string]any{"name": n, "admin": admins[n], "role": role, "self": n == me})
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
 	writeJSON(w, map[string]any{"users": out, "me": me})
 }
@@ -876,9 +987,14 @@ func (h *Handler) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) 
 		Name     string `json:"name"`
 		Password string `json:"password"`
 		Admin    bool   `json:"admin"`
+		Role     string `json:"role"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
 		http.Error(w, "请求格式错误", http.StatusBadRequest)
+		return
+	}
+	if req.Role != "" && !validRole(req.Role) {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "角色只能是 admin / operator / reviewer / viewer"})
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -895,13 +1011,16 @@ func (h *Handler) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "生成失败", http.StatusInternalServerError)
 		return
 	}
-	if err := h.commitUsers(func(users map[string]string, admins map[string]bool) error {
+	if err := h.commitUsers(func(users map[string]string, admins map[string]bool, roles map[string]string) error {
 		if _, exists := users[req.Name]; exists {
 			return usersChangeErr{http.StatusConflict, "用户已存在"}
 		}
 		users[req.Name] = string(hash)
-		if req.Admin {
+		if req.Admin || req.Role == roleAdmin {
 			admins[req.Name] = true
+			delete(roles, req.Name)
+		} else if req.Role != "" && req.Role != roleReviewer {
+			roles[req.Name] = req.Role
 		}
 		return nil
 	}); err != nil {
@@ -939,7 +1058,7 @@ func (h *Handler) handleAdminResetPassword(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "生成失败", http.StatusInternalServerError)
 		return
 	}
-	if err := h.commitUsers(func(users map[string]string, _ map[string]bool) error {
+	if err := h.commitUsers(func(users map[string]string, _ map[string]bool, _ map[string]string) error {
 		if _, exists := users[req.Name]; !exists {
 			return usersChangeErr{http.StatusNotFound, "用户不存在"}
 		}
@@ -974,7 +1093,7 @@ func (h *Handler) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) 
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "不能删除自己"})
 		return
 	}
-	if err := h.commitUsers(func(users map[string]string, admins map[string]bool) error {
+	if err := h.commitUsers(func(users map[string]string, admins map[string]bool, roles map[string]string) error {
 		if _, exists := users[req.Name]; !exists {
 			return usersChangeErr{http.StatusNotFound, "用户不存在"}
 		}
@@ -992,6 +1111,7 @@ func (h *Handler) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) 
 		}
 		delete(users, req.Name)
 		delete(admins, req.Name)
+		delete(roles, req.Name)
 		return nil
 	}); err != nil {
 		h.writeUsersChangeErr(w, r, op, "admin-delete "+req.Name, "fail(write)", err)
@@ -1014,30 +1134,49 @@ func (h *Handler) handleAdminSetRole(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name  string `json:"name"`
 		Admin bool   `json:"admin"`
+		Role  string `json:"role"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		http.Error(w, "请求格式错误", http.StatusBadRequest)
 		return
 	}
-	if err := h.commitUsers(func(users map[string]string, admins map[string]bool) error {
+	if req.Role != "" && !validRole(req.Role) {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "角色只能是 admin / operator / reviewer / viewer"})
+		return
+	}
+	if err := h.commitUsers(func(users map[string]string, admins map[string]bool, roles map[string]string) error {
 		if _, exists := users[req.Name]; !exists {
 			return usersChangeErr{http.StatusNotFound, "用户不存在"}
 		}
-		if !req.Admin && admins[req.Name] {
-			n := 0
-			for _, v := range admins {
-				if v {
-					n++
+		// 旧接口形态 {name, admin} 保持兼容：只动 admins，不碰 roles
+		if req.Role == "" {
+			if !req.Admin && admins[req.Name] {
+				if countAdmins(admins) <= 1 {
+					return usersChangeErr{http.StatusBadRequest, "这是最后一个超管，不能降级"}
 				}
 			}
-			if n <= 1 {
-				return usersChangeErr{http.StatusBadRequest, "这是最后一个超管，不能降级"}
+			if req.Admin {
+				admins[req.Name] = true
+				delete(roles, req.Name)
+			} else {
+				delete(admins, req.Name)
 			}
+			return nil
 		}
-		if req.Admin {
+		// 新接口 {name, role}
+		if req.Role != roleAdmin && admins[req.Name] && countAdmins(admins) <= 1 {
+			return usersChangeErr{http.StatusBadRequest, "这是最后一个超管，不能降级"}
+		}
+		if req.Role == roleAdmin {
 			admins[req.Name] = true
+			delete(roles, req.Name)
 		} else {
 			delete(admins, req.Name)
+			if req.Role == roleReviewer {
+				delete(roles, req.Name) // reviewer 是默认角色，不用显式存
+			} else {
+				roles[req.Name] = req.Role
+			}
 		}
 		return nil
 	}); err != nil {
@@ -1045,11 +1184,23 @@ func (h *Handler) handleAdminSetRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := "admin-demote "
-	if req.Admin {
+	if req.Role != "" {
+		action = "role-set " + req.Role + " "
+	} else if req.Admin {
 		action = "admin-promote "
 	}
 	h.auth.logAudit(r, op, action+req.Name, "ok")
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func countAdmins(admins map[string]bool) int {
+	n := 0
+	for _, v := range admins {
+		if v {
+			n++
+		}
+	}
+	return n
 }
 
 // cleanupEphemeralAuth 正常退出时删除临时超管凭据（users.json 本身标了 ephemeral 才删）。

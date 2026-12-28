@@ -138,13 +138,15 @@ html, body { margin: 0; padding: 0; background: var(--bg); }
 .dutable tr:last-child td { border-bottom: 0; }
 .dutable .drole { font-size: 11.5px; padding: 1px 7px; border-radius: 99px; background: var(--bg); border: 1px solid var(--border); color: var(--text-dim); }
 .dutable .drole.super { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.dutable .drolesel { font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--border-strong); background: #fff; color: var(--text); cursor: pointer; }
+.dutable .drolesel.super { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
 .dutable .dops { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .dutable .dops button, .dnewuser button { font-size: 12px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--border); background: #fff; color: var(--text); cursor: pointer; }
 .dutable .dops button:hover, .dnewuser button:hover { border-color: var(--primary); color: var(--primary); }
 .dutable .dops button.danger:hover { border-color: var(--reject); color: var(--reject); }
 .dutable input[type="password"] { width: 130px; height: 26px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; font-size: 12.5px; }
 .dnewuser { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
-.dnewuser input[type="text"], .dnewuser input[type="password"] { height: 30px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 7px; font-size: 13px; }
+.dnewuser input[type="text"], .dnewuser input[type="password"], .dnewuser select { height: 30px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 7px; font-size: 13px; background: #fff; color: var(--text); }
 .dnewuser label { font-size: 12.5px; color: var(--text-dim); display: inline-flex; gap: 4px; align-items: center; }
 .dumsg { font-size: 12.5px; margin-top: 8px; min-height: 18px; }
 .dumsg.ok { color: var(--keep); }
@@ -869,16 +871,19 @@ async function renderAccount() {
     block.style.display = 'none';
     return;
   }
+  const ROLE_LABEL = { admin: '超管', operator: '操作员', reviewer: '审阅员', viewer: '只读' };
   block.style.display = '';
   meta.textContent = d.canChange ? '可修改密码' : '密码由启动参数指定';
   const users = (d.users || []).map((u) =>
     `<span class="du${u === d.user ? ' me' : ''}">${esc(u)}</span>`).join('');
   box.innerHTML = `
     <div class="dacct">
-      <div class="dwho">当前登录：<b>${esc(d.user || '—')}</b></div>
+      <div class="dwho">当前登录：<b>${esc(d.user || '—')}</b>
+        ${d.role ? `<span class="drole${d.role === 'admin' ? ' super' : ''}">${ROLE_LABEL[d.role] || esc(d.role)}</span>` : ''}
+      </div>
       <div class="dusers">${users}</div>
     </div>
-    ${(d.admin && d.manage) ? '<div class="dadmin" id="adminbox"></div>' : ''}
+    ${((d.role === 'admin' || d.admin) && d.manage) ? '<div class="dadmin" id="adminbox"></div>' : ''}
     ${d.canChange ? `
     <div class="dpwd">
       <input class="dinput" id="pw-old" type="password" placeholder="当前密码" autocomplete="current-password">
@@ -890,7 +895,7 @@ async function renderAccount() {
     <div class="dnote">当前以 -auth 单账号启动，密码写在启动参数里；想在这里改密码，请改用
       <code>-auth-file users.json</code> 启动。</div>`}
   `;
-  if (d.admin && d.manage) renderAdminUsers();
+  if ((d.role === 'admin' || d.admin) && d.manage) renderAdminUsers();
   const btn = $('pw-go');
   if (!btn) return;
   btn.onclick = async () => {
@@ -925,7 +930,16 @@ async function renderAccount() {
   };
 }
 
-// 超管：用户管理。所有动作都走后端校验（前端只负责少让人误点）。
+// 超管：用户管理。角色分四档：admin > operator > reviewer(默认) > viewer。
+// 所有动作都走后端校验（前端只负责少让人误点）。
+const ROLES = [
+  ['admin', '超管（全部权限）'],
+  ['operator', '操作员（阈值/扫描/整夹/导出）'],
+  ['reviewer', '审阅员（标记与下载，默认）'],
+  ['viewer', '只读（仅浏览）'],
+];
+const ROLE_SHORT = { admin: '超管', operator: '操作员', reviewer: '审阅员', viewer: '只读' };
+
 async function renderAdminUsers() {
   const box = $('adminbox');
   if (!box) return;
@@ -936,16 +950,20 @@ async function renderAdminUsers() {
     d = await r.json();
   } catch (e) { box.innerHTML = '<div class="dnote">加载失败：' + esc(e.message) + '</div>'; return; }
 
-  const rows = (d.users || []).map((u) => `
+  const roleOpts = (cur) => ROLES.map(([v, label]) =>
+    `<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`).join('');
+  const rows = (d.users || []).map((u) => {
+    const role = u.role || (u.admin ? 'admin' : 'reviewer');
+    return `
     <tr data-user="${esc(u.name)}">
       <td>${esc(u.name)}${u.self ? ' <span class="drole">我</span>' : ''}</td>
-      <td><span class="drole${u.admin ? ' super' : ''}">${u.admin ? '超管' : '普通'}</span></td>
+      <td><select class="drolesel${role === 'admin' ? ' super' : ''}" data-act="role" title="修改角色">${roleOpts(role)}</select></td>
       <td><div class="dops">
-        <button data-act="role" data-admin="${u.admin ? '0' : '1'}">${u.admin ? '撤超管' : '设超管'}</button>
         <button data-act="reset">重置密码</button>
         <button data-act="delete" class="danger" ${u.self ? 'disabled title="不能删除自己"' : ''}>删除</button>
       </div></td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 
   box.innerHTML = `
     <div class="dadminhead">用户管理（超管）</div>
@@ -956,9 +974,10 @@ async function renderAdminUsers() {
     <div class="dnewuser">
       <input id="nu-name" type="text" placeholder="新用户名" autocomplete="off" style="width:150px">
       <input id="nu-pw" type="password" placeholder="初始密码（≥8 位）" autocomplete="new-password">
-      <label><input type="checkbox" id="nu-admin"> 设为超管</label>
+      <select id="nu-role" title="新用户角色">${roleOpts('reviewer')}</select>
       <button id="nu-go">添加用户</button>
     </div>
+    <div class="dnote">角色：超管 &gt; 操作员 &gt; 审阅员 &gt; 只读；最后一个超管不能降级。</div>
     <div class="dumsg" id="du-msg"></div>`;
 
   const msg = $('du-msg');
@@ -973,6 +992,22 @@ async function renderAdminUsers() {
 
   box.querySelectorAll('tr[data-user]').forEach((tr) => {
     const name = tr.getAttribute('data-user');
+    const sel = tr.querySelector('select[data-act="role"]');
+    if (sel) {
+      const orig = sel.value;
+      sel.onchange = async () => {
+        const role = sel.value;
+        try {
+          const res = await post('/api/admin/users/role', { name, role });
+          if (!res.ok) {
+            sel.value = orig;
+            return say(false, res.j.error || '修改角色失败');
+          }
+          say(true, '已将 ' + name + ' 设为' + (ROLE_SHORT[role] || role));
+          return renderAdminUsers();
+        } catch (e) { sel.value = orig; say(false, '网络错误：' + e.message); }
+      };
+    }
     tr.querySelectorAll('button[data-act]').forEach((b) => {
       b.onclick = async () => {
         const act = b.getAttribute('data-act');
@@ -982,13 +1017,6 @@ async function renderAdminUsers() {
             const res = await post('/api/admin/users/delete', { name });
             if (!res.ok) return say(false, res.j.error || '删除失败');
             say(true, '已删除 ' + name); return renderAdminUsers();
-          }
-          if (act === 'role') {
-            const makeAdmin = b.getAttribute('data-admin') === '1';
-            const res = await post('/api/admin/users/role', { name, admin: makeAdmin });
-            if (!res.ok) return say(false, res.j.error || '操作失败');
-            say(true, (makeAdmin ? '已设为超管：' : '已撤销超管：') + name);
-            return renderAdminUsers();
           }
           if (act === 'reset') {
             // 原地展开密码输入，避免用原生 prompt
@@ -1012,13 +1040,13 @@ async function renderAdminUsers() {
   $('nu-go').onclick = async () => {
     const name = ($('nu-name').value || '').trim();
     const pw = $('nu-pw').value || '';
-    const isAdmin = $('nu-admin').checked;
+    const role = $('nu-role').value;
     if (!name) return say(false, '请填写用户名');
     if (pw.length < 8) return say(false, '初始密码至少 8 位');
     try {
-      const res = await post('/api/admin/users', { name, password: pw, admin: isAdmin });
+      const res = await post('/api/admin/users', { name, password: pw, role });
       if (!res.ok) return say(false, res.j.error || '添加失败');
-      say(true, '已添加用户 ' + name);
+      say(true, '已添加用户 ' + name + '（' + (ROLE_SHORT[role] || role) + '）');
       renderAdminUsers();
     } catch (e) { say(false, '网络错误：' + e.message); }
   };

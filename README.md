@@ -142,7 +142,12 @@ medreview -api-only -addr 0.0.0.0:8080 -root /media -db /data/medreview.db
 - **公网模式（内置认证）**：`-public -auth 用户名:密码` 启用登录页 + 签名会话 + 登录限流 + CSRF 校验 + 审计日志（JSONL）；配合 `-tls-cert/-tls-key` 可直接跑 HTTPS。不需要反代也能挡住匿名访问。
 - **账号怎么设**：单账号 `-auth 用户名:密码` 即可；多账号用 `medreview -hash-pass -`（从标准输入读密码，不进 shell 历史）生成 bcrypt 哈希，写进 `users.json`：`{"users":{"alice":"$2a$10$..."}}`，启动加 `-auth-file users.json`。改账号需重启；固定 `-session-key` 可让重启后不用重新登录。用 `-auth-file` 启动时，登录后可在**仪表盘 → 账号**里改自己的密码（校验旧密码、原子写回 users.json、记审计）。
 - **账号怎么改密码**：登录后进 `/admin.html`，底部「账号」块填当前密码 + 新密码（≥8 位）即可，无需重启；改完下次登录生效。
-- **超管**：`-admin alice,bob`（或在 `users.json` 的 `"admins":["alice"]` 里写）指定超管。超管在仪表盘「账号 → 用户管理」里可以：新增用户、重置任意用户密码、设/撤超管、删除用户。保护规则：不能删自己、最后一个超管不能被删除或降级；所有操作写入审计日志。超管身份**每次请求现查**，撤销立即生效。
+- **多账号角色（admin > operator > reviewer > viewer）**：`-auth-file users.json` 的多账号按角色分权；旧文件（无 `roles` 字段）全部按默认 `reviewer` 处理，保持向后兼容。`"admins":["alice"]` 里的账号恒为 `admin`，其余在 `"roles":{"bob":"operator","dave":"viewer"}` 中设置（`reviewer` 为默认值，无需显式写）：
+  - `admin`（超管）：全部权限 + 用户管理；
+  - `operator`（操作员）：改 QC 阈值、选择素材根 / 重扫、清空整夹标记、整夹决策、认领 / 释放目录、导出到本机目录、`session/done`；
+  - `reviewer`（审阅员，默认）：逐张 / 批量标记、下载保留文件、导出清单、生成一次性分享链接；
+  - `viewer`（只读）：只浏览，不能标记、认领或下载。
+  前端按角色隐藏用不了的按钮，后端逐接口二次校验。超管在仪表盘「账号 → 用户管理」里用角色下拉调整，也能在新增用户时直接选角色。保护规则：不能删自己、最后一个超管不能被删除或降级；所有操作写入审计日志，权限**每次请求现查**，撤销立即生效。
 - **单超管 + 每次启动输密码**：`-admin-user demo` 会在启动时询问该账号密码（输入不回显），只保留这一个超管、密码只存在内存里（不写 users.json）。适合"就一个管理员"的场景：`medreview -public -admin-user admin`，启动时输密码即可。此模式下不提供用户管理界面（没有 users 文件）；需要管用户时再配合 `-auth-file`。
 - **首次配置向导（推荐，无需记参数）**：运行一次 `medreview -setup`，会依次问「超管数量 → 每个账号 → 密码（不回显、输两次）」，写入**数据库同目录的 `users.json`**；之后正常启动即可——程序发现这个文件就自动启用登录。`start.bat` / `start.sh` 已经把这一问接进流程：`start.bat` 问完 GPU 加速后会问超管数量；`start.sh` 不问 GPU，依次问素材目录、下载口令、端口后就问超管数量（也可直接用 `-setup` 配置）。填 >0 就自动跑向导。**再次运行是合并而不是覆盖**：已有账号原样保留，同名账号的密码被更新（这也是给老账号改密码的正规路径）。要关闭登录：填 `0`，向导会列出已有账号个数并要求确认 `y` 才删除；非交互环境（管道/服务）读不到确认时默认保留。
 - **可选：临时超管**：给 `-setup` 加 `-ephemeral`（或设 `MEDREVIEW_EPHEMERAL=1`）时，`users.json` 会标 `"ephemeral": true`，正常退出即删除。默认不开启——现在清理由下面的「已完成全部」引子决定。
@@ -241,6 +246,8 @@ ffmpeg 内嵌机制（Windows）：`tools/ffmpeg/` 下的 `ffmpeg.exe`、`ffprob
 | `GET /api/browse-dest` | 下载权限 | 导出目标目录浏览与新建 |
 
 「下载权限」＝ 默认只认 HttpOnly Cookie `mr_dl` 与当前口令一致；URL 中的 `?t=<口令>` 默认**关闭**（`-allow-query-token=false`，需显式开启才生效），或使用 `-open-dl` 关闭校验。
+
+启用 `-auth-file` 后，上表中的写接口还会按账号角色拦截（见第 5 节「多账号角色」）：`viewer` 拒绝所有写操作与下载，`reviewer` 只能打标记与下载，`operator` 及以上才能改阈值 / 扫描 / 整夹操作 / 导出到本机目录；用户管理接口仅 `admin` 可用。未启用认证时保持开放局域网模式，上表权限不变。
 
 ## 7. 数据模型
 
@@ -506,7 +513,12 @@ medreview -api-only -addr 0.0.0.0:8080 -root /media -db /data/medreview.db
 - **Public mode (built-in auth)**: `-public -auth user:password` enables a login page, signed sessions, login rate limiting, CSRF checks, and a JSONL audit log; add `-tls-cert/-tls-key` to serve HTTPS directly. Anonymous access is blocked without a reverse proxy.
 - **Accounts**: a single account is just `-auth user:password`. For multiple accounts, run `medreview -hash-pass -` (reads the password from stdin so it stays out of shell history), put the bcrypt hashes into `users.json` as `{"users":{"alice":"$2a$10$..."}}`, and start with `-auth-file users.json`. Changes require a restart; pin `-session-key` to keep sessions valid across restarts. When started with `-auth-file`, signed-in users can change their own password under **Dashboard → Account** (old password verified, `users.json` rewritten atomically, audit logged).
 - **Changing your password**: after signing in, open `/admin.html` and fill in the "Account" section at the bottom with your current password and a new password (at least 8 characters). No restart is needed; the new password takes effect at the next login.
-- **Super admin**: pass `-admin alice,bob` (or put `"admins":["alice"]` in `users.json`). Super admins get a **Users** panel in the dashboard to create users, reset any password, promote/demote admins, and delete users. Guard rails: you cannot delete yourself, and the last admin cannot be deleted or demoted. Every action is audit-logged, and admin status is checked per request so revocation applies immediately.
+- **Roles (`admin > operator > reviewer > viewer`)**: with `-auth-file users.json`, accounts are scoped by role; older files without a `roles` field keep working with everyone defaulting to `reviewer`. Accounts listed in `"admins":["alice"]` are always `admin`; others are set via `"roles":{"bob":"operator","dave":"viewer"}` (`reviewer` is the default and needs no explicit entry):
+  - `admin`: full access plus user management;
+  - `operator`: QC thresholds, choosing/rescanning the media root, clearing a whole folder's marks, folder-wide decisions, claiming/releasing folders, exporting to a local directory, `session/done`;
+  - `reviewer` (default): single/batch marking, downloading kept files, exporting the path list, issuing one-time share links;
+  - `viewer`: read-only — cannot mark, claim, or download.
+  The UI hides controls the role cannot use and the backend enforces every endpoint independently. Super admins change roles from a dropdown under **Dashboard → Account → Users**, and can pick a role when creating a user. Guard rails: you cannot delete yourself, and the last admin cannot be deleted or demoted. Every action is audit-logged, and roles are checked per request so revocation applies immediately.
 - **Single admin with a startup prompt**: `-admin-user demo` asks for that account's password at startup (input is not echoed), keeps exactly one super admin, and holds the password in memory only (never written to `users.json`). For a "just one administrator" deployment: `medreview -public -admin-user admin`. This mode has no user-management panel (there is no users file); combine with `-auth-file` if you need to manage users.
 - **First-run wizard (recommended, no flags to remember)**: run `medreview -setup` once. It asks for the number of admins, then each account and password (not echoed, entered twice), and writes `users.json` **next to the database**. Normal starts then pick it up automatically and require login. `start.bat` / `start.sh` already include this question: `start.bat` asks about GPU acceleration and then the admin count, while `start.sh` has no GPU question — it asks for the media folder, download token, and port, then the admin count (or configure admins directly with `-setup`). Enter a value greater than zero to run the wizard automatically. **Re-running it merges instead of overwriting**: existing accounts are kept and only same-name accounts get a new password (this is also the supported way to reset an old account). To turn login off, answer `0`; the wizard shows how many accounts exist and requires a `y` confirmation before deleting. In a non-interactive context (pipe/service) where the confirmation cannot be read, the file is kept.
 - **Optional ephemeral admin**: run `-setup -ephemeral` (or set `MEDREVIEW_EPHEMERAL=1`) to mark `users.json` with `"ephemeral": true`, which deletes it on a normal exit. It is off by default — cleanup is now driven by the "Finished all" marker below.

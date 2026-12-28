@@ -13,6 +13,7 @@
     queryToken: false, // 口令是否来自 ?t=（仅内存，供跨源 Bearer / -allow-query-token 兼容）
     shareToken: "",    // ?s= 分享 token（跨源时透传）
     user: "",
+    role: "admin",    // 由 /api/status 下发：admin / operator / reviewer / viewer
     userEntered: false,
     folderId: 1,
     folderName: "",
@@ -527,9 +528,23 @@
     }
   }
 
+  var ROLE_RANK = { viewer: 0, reviewer: 1, operator: 2, admin: 3 };
+  var ROLE_LABEL = { viewer: "只读", reviewer: "审阅员", operator: "操作员", admin: "超管" };
+  function canMark() { return (ROLE_RANK[S.role] == null ? 3 : ROLE_RANK[S.role]) >= 1; }
+  function isOperator() { return (ROLE_RANK[S.role] == null ? 3 : ROLE_RANK[S.role]) >= 2; }
+  function applyRoleUI() {
+    document.documentElement.setAttribute("data-role", S.role || "admin");
+    var who = $("who");
+    if (who) who.textContent = "当前用户: " + S.user + (S.role ? "（" + (ROLE_LABEL[S.role] || S.role) + "）" : "");
+    var th = $("btn-qc-th");
+    if (th) th.hidden = !isOperator();
+  }
+
   // 标记前的最后一道闸：名字没登记就不许落标记（正常流程下门禁已强制填过，
   // 这里是防止 ?ui= / 演示页 / 异常路径漏过去的安全网）。
+  // 细粒度角色（2026-12-29）：viewer 只读，后端同样会拒，这里先挡一层少让人误点。
   function guardName(then) {
+    if (!canMark()) { toast("当前角色为只读，无法修改标记"); return; }
     if (S.userEntered && S.user) { then(); return; }
     openNameGate(function (name) {
       var v = (name || "").trim();
@@ -608,8 +623,7 @@
       toolbarEl.insertAdjacentElement("afterend", fp);
     }
 
-    var who = $("who");
-    if (who) who.textContent = "当前用户: " + S.user;
+    applyRoleUI();
     updateStat();
 
     updateParentBtn();
@@ -1191,9 +1205,11 @@
 
     var acts = document.createElement("div");
     acts.className = "acts";
-    acts.appendChild(mkBtn("✓", "k", f.decision === 1, function (e) { e.stopPropagation(); decide(f.id, 1); }));
-    acts.appendChild(mkBtn("○", "mid", false, function (e) { e.stopPropagation(); decide(f.id, 0); }));
-    acts.appendChild(mkBtn("✕", "x", f.decision === 2, function (e) { e.stopPropagation(); decide(f.id, 2); }));
+    if (canMark()) {
+      acts.appendChild(mkBtn("✓", "k", f.decision === 1, function (e) { e.stopPropagation(); decide(f.id, 1); }));
+      acts.appendChild(mkBtn("○", "mid", false, function (e) { e.stopPropagation(); decide(f.id, 0); }));
+      acts.appendChild(mkBtn("✕", "x", f.decision === 2, function (e) { e.stopPropagation(); decide(f.id, 2); }));
+    }
     card.appendChild(acts);
 
     card.onmouseenter = function () {
@@ -3220,6 +3236,8 @@
     return api("/api/status").then(function (st) {
       S.canDownload = !!st.canDownload;
       S.isMaster = !!st.isMaster;
+      S.role = st.role || "admin";
+      applyRoleUI();
       S.totals = st.totals || null; // 全库口径（与仪表盘同一份 totalsSnapshot）
       updateTreeBar();
       S.folderRel = st.root || "";

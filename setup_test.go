@@ -73,7 +73,7 @@ func TestSetupZeroKeepsAccountsUnlessConfirmed(t *testing.T) {
 		if !fileExists(path) {
 			t.Fatalf("回答 %q 时 users.json 不该被删除", answer)
 		}
-		users, _, err := readUsersDoc(path)
+		users, _, _, err := readUsersDoc(path)
 		if err != nil || len(users) != 1 {
 			t.Fatalf("账号应原样保留，实际 %v / %v", users, err)
 		}
@@ -138,7 +138,7 @@ func TestSetupMergesExistingAccounts(t *testing.T) {
 	if code := runSetup(path, false); code != 0 {
 		t.Fatalf("退出码应为 0，实际 %d", code)
 	}
-	users, admins, err := readUsersDoc(path)
+	users, admins, _, err := readUsersDoc(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestSetupOverwritesSameName(t *testing.T) {
 	if code := runSetup(path, false); code != 0 {
 		t.Fatalf("退出码应为 0，实际 %d", code)
 	}
-	users, _, err := readUsersDoc(path)
+	users, _, _, err := readUsersDoc(path)
 	if err != nil {
 		t.Fatal(err)
 	}

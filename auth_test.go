@@ -308,7 +308,7 @@ func authTestHash(t *testing.T, pass string) string {
 func newAuthTestHandler(t *testing.T, users map[string]string, admins map[string]bool) (*Handler, string) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "users.json")
-	if err := persistUsers(p, users, admins, false); err != nil {
+	if err := persistUsers(p, users, admins, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	return &Handler{
@@ -459,7 +459,7 @@ func TestPersistUsersConcurrentAtomic(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 8; i++ {
 				users := map[string]string{fmt.Sprintf("u%d_%d", g, i): "$2a$10$abcdefghijklmnopqrstuv"}
-				if err := persistUsers(p, users, map[string]bool{}, false); err != nil {
+				if err := persistUsers(p, users, map[string]bool{}, nil, false); err != nil {
 					t.Errorf("persistUsers: %v", err)
 					return
 				}

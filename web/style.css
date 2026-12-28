@@ -706,3 +706,23 @@ html.is-phone.portrait .lb-side .kbd { display: none; }
    竖屏底部操作条与旋转提示条彻底让位，杜绝按钮被遮挡或穿透点击。 */
 body.overlay-open #rotate-gate,
 body.overlay-open .p-bottombar { display: none !important; }
+
+/* 细粒度角色（2026-12-29）：admin > operator > reviewer(默认) > viewer。
+   /api/status 下发 role，app.js 写到 <html data-role>；后端同样逐接口鉴权，
+   这里只是让只读/审阅员看不到用不了的按钮。 */
+html[data-role="viewer"] #tb-more,
+html[data-role="viewer"] #claim-btn,
+html[data-role="viewer"] #btn-finish,
+html[data-role="viewer"] #done-all,
+html[data-role="viewer"] #btn-qc-th,
+html[data-role="viewer"] .side-done,
+html[data-role="viewer"] .p-bottombar,
+html[data-role="viewer"] .card .acts button,
+html[data-role="viewer"] .lb-side .decision,
+html[data-role="reviewer"] #btn-folder-keep,
+html[data-role="reviewer"] #btn-folder-reject,
+html[data-role="reviewer"] #btn-clear-folder,
+html[data-role="reviewer"] #btn-root,
+html[data-role="reviewer"] #btn-qc-th,
+html[data-role="reviewer"] #done-all,
+html[data-role="reviewer"] .side-done { display: none !important; }

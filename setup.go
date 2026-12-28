@@ -54,8 +54,9 @@ func runSetup(path string, ephemeral bool) int {
 	// 现在的语义是"输入的账号新增或覆盖同名的，其余原样保留"。
 	users := map[string]string{}
 	admins := map[string]bool{}
+	roles := map[string]string{}
 	if fileExists(path) {
-		oldUsers, oldAdmins, rerr := readUsersDoc(path)
+		oldUsers, oldAdmins, oldRoles, rerr := readUsersDoc(path)
 		if rerr != nil {
 			// 文件存在但读不动（半截写入、手改坏）：宁可拒绝，也不覆盖
 			fmt.Fprintf(os.Stderr, "已有 %s 但无法解析：%v\n", path, rerr)
@@ -67,6 +68,9 @@ func runSetup(path string, ephemeral bool) int {
 		}
 		for k := range oldAdmins {
 			admins[k] = true
+		}
+		for k, v := range oldRoles {
+			roles[k] = v
 		}
 		if len(users) > 0 {
 			fmt.Printf("已存在 %s（%d 个账号），将保留；本次输入的账号会覆盖同名项。\n", path, len(users))
@@ -131,7 +135,7 @@ func runSetup(path string, ephemeral bool) int {
 		admins[name] = true
 	}
 
-	if err := persistUsers(path, users, admins, ephemeral); err != nil {
+	if err := persistUsers(path, users, admins, roles, ephemeral); err != nil {
 		fmt.Fprintln(os.Stderr, "写入失败:", err)
 		return 1
 	}
@@ -158,7 +162,7 @@ func setupDisableLogin(path string) int {
 		fmt.Println("未启用登录。")
 		return 0
 	}
-	users, _, err := readUsersDoc(path)
+	users, _, _, err := readUsersDoc(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "警告：%s 存在但无法解析（%v），未做任何修改。\n", path, err)
 		return 1
@@ -185,17 +189,18 @@ func setupDisableLogin(path string) int {
 
 // readUsersDoc 读 users.json 里的账号与超管名单（不做 bcrypt 校验，
 // 那是 loadAuthConfig 的职责；这里只关心"有哪些人"）。
-func readUsersDoc(path string) (map[string]string, map[string]bool, error) {
+func readUsersDoc(path string) (map[string]string, map[string]bool, map[string]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var doc struct {
 		Users  map[string]string `json:"users"`
 		Admins []string          `json:"admins"`
+		Roles  map[string]string `json:"roles"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if doc.Users == nil {
 		doc.Users = map[string]string{}
@@ -206,7 +211,16 @@ func readUsersDoc(path string) (map[string]string, map[string]bool, error) {
 			admins[n] = true
 		}
 	}
-	return doc.Users, admins, nil
+	roles := map[string]string{}
+	for n, r := range doc.Roles {
+		if _, ok := doc.Users[n]; !ok {
+			continue
+		}
+		if validRole(r) && r != roleAdmin && r != roleReviewer {
+			roles[n] = r
+		}
+	}
+	return doc.Users, admins, roles, nil
 }
 
 // isYes 认 y / yes / 是 / 确认（大小写不敏感）。

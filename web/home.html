@@ -72,7 +72,7 @@ body {
 <div class="hwrap">
   <div class="htop">
     <h1>素材审阅</h1>
-    <p>选择一个入口开始</p>
+    <p>选择一个入口开始 <span id="hrole"></span></p>
   </div>
   <div class="hentries">
     <a class="hcard" href="/review.html">
@@ -164,6 +164,16 @@ async function submit() {
   }
 }
 $('dlok').addEventListener('click', submit);
+
+// 显示当前账号角色（未启用认证时 /api/auth/me 返回 404，保持空白即可）
+fetch('/api/auth/me', { cache: 'no-store' }).then(function (r) {
+  if (!r.ok) return null;
+  return r.json();
+}).then(function (d) {
+  if (!d || !d.user) return;
+  var label = { admin: '超管', operator: '操作员', reviewer: '审阅员', viewer: '只读' };
+  $('hrole').textContent = '· ' + d.user + '（' + (label[d.role] || d.role || '审阅员') + '）';
+}).catch(function () {});
 </script>
 </body>
 </html>

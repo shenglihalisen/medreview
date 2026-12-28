@@ -300,6 +300,26 @@ func (h *Handler) invalidateTotals() {
 	h.mu.Unlock()
 }
 
+// routeMinRole 集中式接口最低角色表（2026-12-29）。只登录还不够 —— 细粒度角色从这里判。
+// 未列出的接口 = 登录即可（viewer 也可，如列表/状态/预览/媒体）；免认证路径在 authWrap 前段放行。
+// admin 专属接口各自还有 requireAdmin（双重保险）。
+var routeMinRole = map[string]string{
+	"POST /api/review":                 roleReviewer,
+	"POST /api/review/batch":           roleReviewer,
+	"POST /api/review/clear-folder":    roleOperator, // 整目录清空：影响面大，operator+
+	"POST /api/review/folder-decision": roleOperator, // 整目录批量设保留/不保留
+	"POST /api/claim":                  roleReviewer,
+	"POST /api/claim/release":          roleReviewer,
+	"POST /api/dl-share":               roleReviewer, // 分享 = 下载通路
+	"POST /api/dl-share-revoke":        roleReviewer,
+	"GET /api/export":                  roleReviewer, // 导出需要下载权限（canDownload 兜底）
+	"POST /api/qc/thresholds":          roleOperator,
+	"POST /api/scan":                   roleOperator,
+	"POST /api/copy":                   roleOperator,
+	"GET /api/browse-dest":             roleOperator,
+	"POST /api/session/done":           roleOperator,
+}
+
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /favicon.ico", h.handleFavicon)
@@ -531,13 +551,13 @@ func (h *Handler) requireLoopback(w http.ResponseWriter, r *http.Request) bool {
 // 这样修复越权的同时不破坏本机无 auth 模式的正常使用。
 func (h *Handler) requireOperator(w http.ResponseWriter, r *http.Request) bool {
 	if h.authEnabled() {
-		if me := h.sessionUser(r); me != "" && h.isAdmin(me) {
+		if me := h.sessionUser(r); me != "" && roleRank[h.roleOf(me)] >= roleRank[roleOperator] {
 			return true
 		}
 		if h.adminTokenOK(r) {
 			return true
 		}
-		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "需要超管权限"})
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "需要操作员（operator）及以上权限"})
 		return false
 	}
 	return h.requireLoopback(w, r)
@@ -578,9 +598,12 @@ func (h *Handler) canDownload(r *http.Request) bool {
 	if h.noToken {
 		return true
 	}
-	// 公网模式：已登录用户视为有下载权限（不再要求第二个口令）
-	if h.authEnabled() && h.sessionUser(r) != "" {
-		return true
+	// 已登录账号 strictly 按角色判：viewer 只读，即使手上有下载口令或分享链接也不给下载；
+	// 未登录（凭下载口令 / 分享 token 进下载页）走下面的口令通路。
+	if h.authEnabled() {
+		if u := h.sessionUser(r); u != "" {
+			return roleRank[h.roleOf(u)] >= roleRank[roleReviewer]
+		}
 	}
 	tok := h.tokenOf()
 	if t := bearerToken(r); t != "" && len(t) == len(tok) &&
@@ -1107,6 +1130,14 @@ func (h *Handler) dlClearFailures(key string) {
 	delete(h.dlFailures, key)
 }
 
+// statusRole 给前端做按钮守卫的角色：未启用认证时是开放模式，按 admin 处理，所有入口保持可见。
+func (h *Handler) statusRole(r *http.Request) string {
+	if h.authEnabled() {
+		return h.roleOf(h.sessionUser(r))
+	}
+	return roleAdmin
+}
+
 func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	t := h.totalsSnapshot()
 
@@ -1114,12 +1145,14 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	//  1. token 本身不回传给页面，否则审阅页能拿到就等于没有权限校验；
 	//  2. root 只给目录名，不给绝对路径 —— 磁盘布局属于本机控制台的信息，
 	//     没必要让每个打开页面的人（包括手机端）看到 D:\某某\某某 这种完整路径。
+	role := h.statusRole(r)
 	writeJSON(w, map[string]any{
 		"root":        rootLabel(h.store.Root()),
 		"scan":        h.scanner.Progress(),
 		"totals":      t,
 		"canDownload": h.canDownload(r),
 		"isMaster":    h.masterAuthorized(r),
+		"role":        role,
 		"gui":         h.gui,
 	})
 }
